@@ -72,6 +72,20 @@ WarpDrive records are immutable views of the cache. They change through requests
 - `create(type, attributes)` uses `store.createRecord` and `createRecord(record)`.
 - `destroy(record)` sends `deleteRecord(record)`.
 
+## Optimistic updates
+
+Every action runs through the runtime's `action(owner, name, fn)`. It creates a `Transaction`, passes it to the body as `__t`, and tracks `pending` (a running count) and the last `error` for `pending(a)` and `failure(a)`. `guess` statements compile to calls on the transaction:
+
+- **`__t.source(owner, key, v)`** writes the source and records an undo that puts the old value back.
+- **`__t.binding(owner, key, () => this.__x_q, v)`** sets a tracked overlay. Every `await` getter reads through `guessed(owner, key, real)`, so the overlay replaces the loaded value for every reader, equations included. On success, the overlay is dropped only after the binding's *current* request has settled. That request is read at commit time, so it is the new one if the action called `refresh(x)`. This avoids flashing the old data between the end of the action and the arrival of the new list.
+- **`__t.field(store, record, field, v)`** applies `store.cache.patch({ op: 'update', record, field, value })` to the record's remote state. Immutable readers are notified, unlike a local edit on a `checkout()` copy (see "Writes and records"). The undo patches the previous value back. On success, the server's response is authoritative.
+
+If the body throws, the undos run newest first and the error is recorded and rethrown. The wrapper also attaches a handler that logs the error, so a click handler that doesn't await the action doesn't produce an unhandled rejection.
+
+## Styles
+
+A scoped `<style>` has to be at the top level of the view, because that's where ember-scoped-css looks for it. For `.gts` it is emitted as `<style scoped>`, and ember-scoped-css renames classes and scopes element selectors at build time. For the `runtime` target, `scopeCss()` does the same job in the compiler. It picks a class from a hash of the component's name and CSS, adds that class to every compound selector (before any pseudo-element, unwrapping `:global(…)`), and recurses into `@media`, `@supports`, `@layer` and `@container`. The code generator adds the class to every HTML element the component renders. The two schemes differ in detail (ember-scoped-css renames classes rather than adding one), but both scope by component.
+
 ## The view
 
 The view lowers to a strict-mode Glimmer template:

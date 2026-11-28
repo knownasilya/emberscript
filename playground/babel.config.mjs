@@ -4,9 +4,11 @@ import {
   babelCompatSupport,
   templateCompatSupport,
 } from '@embroider/compat/babel';
+import { scopedCSS } from 'ember-scoped-css/babel';
 
 export default {
   plugins: [
+    scopedCSS(),
     [
       '@babel/plugin-transform-typescript',
       {
@@ -23,7 +25,7 @@ export default {
           'ember-cli-htmlbars-inline-precompile',
           'htmlbars-inline-precompile',
         ],
-        transforms: [...templateCompatSupport()],
+        transforms: [...templateCompatSupport(), scopedCSS.template({})],
       },
     ],
     [

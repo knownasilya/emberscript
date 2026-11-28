@@ -1,6 +1,6 @@
-// Compiled from ../../../examples/profile.gx by EmberScript. Do not edit.
+// Compiled from ../../../../examples/profile.gx by EmberScript. Do not edit.
 import { tracked, cached } from '@glimmer/tracking';
-import { request as __request, when as __when, state as __state, value as __value, settle as __settle, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
+import { request as __request, when as __when, state as __state, value as __value, settle as __settle, guessed as __guessed, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
 import { service } from '@ember/service';
@@ -33,7 +33,7 @@ export default class Profile extends Component<ProfileSignature> {
   }
 
   get user(): User {
-    return __value(this.__user_s, 'request');
+    return __guessed(this, "user", () => __value(this.__user_s, 'request'));
   }
 
   __refresh_user = () => {
@@ -51,7 +51,7 @@ export default class Profile extends Component<ProfileSignature> {
   }
 
   get posts(): Post[] {
-    return __value(this.__posts_s, 'request');
+    return __guessed(this, "posts", () => __value(this.__posts_s, 'request'));
   }
 
   __refresh_posts = () => {

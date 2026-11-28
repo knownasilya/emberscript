@@ -15,6 +15,7 @@ import { BUILTINS, type Binding, type Read, type Resolver, type WalkResult, para
 import { parseModule } from './parse.js';
 import { ParseError, lineStarts, positionOf } from './scan.js';
 import { stripTypes } from './strip.js';
+import { hashClass, scopeCss } from './css.js';
 
 export type Target = 'gts' | 'runtime';
 
@@ -295,6 +296,8 @@ class ComponentGen {
   localsStack: string[] = [];
   /** The tag `...attributes` is applied to, for the signature's `Element`. */
   elementType: string | null = null;
+  /** For the `runtime` target: the class that scopes this component's styles. */
+  scopeClass: string | null = null;
 
   constructor(
     public m: ModuleGen,
@@ -353,6 +356,7 @@ class ComponentGen {
     for (const member of c.members) this.emitMember(member);
 
     // The view.
+    this.checkStyles(c.view, 0);
     const out = this.renderNodes(c.view, { locals: [] });
     for (const [root, read] of out.pending) {
       const what = read.name === root ? `\`${root}\` is loading on first render` : `\`${read.name}\` waits for \`${root}\`, which is loading on first render`;
@@ -411,7 +415,7 @@ class ComponentGen {
       }
       case 'action': {
         const params = paramNames(member.params, this.report) ?? [];
-        const w = this.walk(member.body, { ...base, mode: 'block', imperative: true, params, context: 'an action' });
+        const w = this.walk(member.body, { ...base, mode: 'block', imperative: true, guess: true, params, context: 'an action' });
         this.info.set(member.name, { member, reads: w.reads, walk: w });
         this.usesStore ||= w.usesStore;
         break;
@@ -591,20 +595,25 @@ class ComponentGen {
       `get __${name}_s(): ${stateType} {\n  return ${settle}(this, ${JSON.stringify(name)}, ${version}, ${stateFn}(this.__${name}_q, '${kind}'));\n}`,
     );
     const t = this.typeSuffix(member.type);
+    const guessed = this.m.rt('guessed');
     if (member.catchExpr) {
       const param = member.catchParam ?? '__error';
       this.classMembers.push(
-        `get ${name}()${t} {\n  const s = this.__${name}_s;\n  if (s.isError) {\n    const ${param} = s.reason;\n    return ${info.catchWalk!.code};\n  }\n  return ${valueFn}(s, '${kind}');\n}`,
+        `get ${name}()${t} {\n  return ${guessed}(this, ${JSON.stringify(name)}, () => {\n    const s = this.__${name}_s;\n    if (s.isError) {\n      const ${param} = s.reason;\n      return ${info.catchWalk!.code};\n    }\n    return ${valueFn}(s, '${kind}');\n  });\n}`,
       );
     } else {
-      this.classMembers.push(`get ${name}()${t} {\n  return ${valueFn}(this.__${name}_s, '${kind}');\n}`);
+      this.classMembers.push(`get ${name}()${t} {\n  return ${guessed}(this, ${JSON.stringify(name)}, () => ${valueFn}(this.__${name}_s, '${kind}'));\n}`);
     }
     this.classMembers.push(`__refresh_${name} = () => {\n  this.__${name}_v++;\n};`);
   }
 
   emitAction(member: ActionMember, w: WalkResult) {
-    const asyncKw = w.hasAwait ? 'async ' : '';
-    this.classMembers.push(`${member.name} = ${asyncKw}(${member.params.text}) => ${w.code};`);
+    // Every action runs as a transaction: `__t` records its guesses, and the
+    // runtime tracks whether it is pending and how it last failed.
+    const action = this.m.rt('action');
+    const transaction = this.gts ? `__t: ${this.m.useType(RUNTIME_MODULE, 'Transaction')}` : '__t';
+    const params = member.params.text.trim() ? `${transaction}, ${member.params.text}` : transaction;
+    this.classMembers.push(`${member.name} = ${action}(this, ${JSON.stringify(member.name)}, async (${params}) => ${w.code});`);
   }
 
   emitEffect(member: EffectMember) {
@@ -736,9 +745,49 @@ class ComponentGen {
     return !!p && e.text.replace(/\s+/g, '') === `${p}.children` && this.resolve(p)?.kind === 'props';
   }
 
+  /**
+   * Scoped `<style>` blocks belong at the top level of the view (where
+   * ember-scoped-css expects them). For the `runtime` target, picks the class
+   * that scopes them.
+   */
+  checkStyles(nodes: MarkupNode[], depth: number) {
+    const visit = (list: MarkupNode[], d: number) => {
+      for (const n of list) {
+        if (n.kind === 'element') {
+          if (n.tag === 'style' && !n.attrs.some((a) => a.name === 'global')) {
+            if (d > 0) {
+              this.report('STYLE_PLACEMENT', 'a scoped `<style>` goes at the top level of the view (write `<style global>` for global CSS)', n.span.start, n.span.start + 6);
+            } else if (!this.gts) {
+              const css = n.children.map((c) => (c.kind === 'text' ? c.text : '')).join('');
+              this.scopeClass ??= hashClass(`${this.c.name}\n${css}`);
+            }
+          }
+          visit(n.children, d + 1);
+        } else if (n.kind === 'if') n.branches.forEach((b) => visit(b.body, d + 1));
+        else if (n.kind === 'for') visit(n.body, d + 1);
+        else if (n.kind === 'loading' || n.kind === 'errored') {
+          visit(n.body, d + 1);
+          visit(n.fallback, d + 1);
+        }
+      }
+    };
+    visit(nodes, depth);
+  }
+
   renderElement(node: ElementNode, ctx: ViewCtx): RenderOut {
     const out: RenderOut = { tpl: '', pending: new Map(), errors: new Map() };
     const isComponent = /^[A-Z]/.test(node.tag);
+    if (node.tag === 'style') {
+      const css = node.children.map((c) => (c.kind === 'text' ? c.text : '')).join('');
+      const global = node.attrs.some((a) => a.name === 'global');
+      if (global) out.tpl = `<style>${css}</style>`;
+      else if (this.gts) out.tpl = `<style scoped>${css}</style>`;
+      else out.tpl = `<style>${this.scopeClass ? scopeCss(css, this.scopeClass) : css}</style>`;
+      return out;
+    }
+    // Runtime target with scoped styles: every element of this component gets the scope class.
+    const scope = !isComponent && node.tag !== 'script' ? this.scopeClass : null;
+    let scoped = false;
     if (isComponent) {
       const root = node.tag.split('.')[0];
       const b = this.resolve(root);
@@ -771,6 +820,17 @@ class ComponentGen {
         continue;
       }
       const name = asArg ? `@${attr.name}` : attr.name;
+      if (scope && attr.name === 'class') {
+        scoped = true;
+        if (attr.value.kind === 'string') parts.push(`class=${JSON.stringify(`${attr.value.text} ${scope}`)}`);
+        else if (attr.value.kind === 'bool') parts.push(`class="${scope}"`);
+        else {
+          const v = this.value(attr.value.expr, ctx);
+          merge(out, { tpl: '', pending: v.pending, errors: v.errors });
+          parts.push(`class="{{${v.mustache}}} ${scope}"`);
+        }
+        continue;
+      }
       if (attr.value.kind === 'bool') parts.push(asArg ? `${name}={{true}}` : name);
       else if (attr.value.kind === 'string') parts.push(`${name}=${JSON.stringify(attr.value.text).replace(/\{\{/g, '\\{{')}`);
       else {
@@ -779,6 +839,7 @@ class ComponentGen {
         parts.push(`${name}={{${v.mustache}}}`);
       }
     }
+    if (scope && !scoped) parts.push(`class="${scope}"`);
     const open = `<${node.tag}${parts.length ? ' ' + parts.join(' ') : ''}`;
     const lower = node.tag.toLowerCase();
     const isVoid = !isComponent && VOID.has(lower);

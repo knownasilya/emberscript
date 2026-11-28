@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run build
@@ -20,7 +20,7 @@ jobs:
       - name: Compiled examples are up to date
         run: |
           npm run compile-examples
-          git diff --exit-code -- playground/app/compiled
+          git diff --exit-code -- playground/app/components/compiled
       - run: npm run check
       - name: Build the playground
         run: npm run build -w playground

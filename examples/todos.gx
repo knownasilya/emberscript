@@ -1,5 +1,6 @@
-// Mutations: `create`, `save` and `destroy` go through the store, and
-// `refresh(todos)` re-runs the query while the old list stays on screen.
+// Mutations with optimistic updates. `guess` shows a change straight away;
+// if the action fails, every guess it made is undone. Turn on "Fail the next
+// request" in the mock API panel and tick a todo to see it snap back.
 import { query } from '@warp-drive/utilities/json-api'
 
 type Todo = { id: string; title: string; done: boolean }
@@ -14,16 +15,20 @@ export default component Todos() {
   action add() {
     const title = draft.trim()
     if (!title) return
-    draft := ''
+    guess draft := ''
+    // Shown until the new list arrives from the server.
+    guess todos := [...todos, { id: `new-${Date.now()}`, title, done: false }]
     await create('todo', { title, done: false })
     refresh(todos)
   }
 
   action toggle(todo: Todo) {
-    await save(todo, { done: !todo.done })
+    guess todo.done := !todo.done
+    await save(todo, { done: todo.done })
   }
 
   action remove(todo: Todo) {
+    guess todos := todos.filter((t) => t.id !== todo.id)
     await destroy(todo)
     refresh(todos)
   }
@@ -31,12 +36,15 @@ export default component Todos() {
   <section class="todos">
     <form onSubmit={(e: Event) => { e.preventDefault(); add() }}>
       <input placeholder="What needs doing?" value={draft} onInput={(e: Event) => { draft := (e.target as HTMLInputElement).value }} />
-      <button type="submit">Add</button>
+      <button type="submit" disabled={pending(add)}>{pending(add) ? 'Adding…' : 'Add'}</button>
     </form>
     <label class="muted">
       <input type="checkbox" checked={showDone} onChange={() => { showDone := !showDone }} />
       Show finished
     </label>
+    {if failure(add) || failure(toggle) || failure(remove) {
+      <p class="error">Couldn't save, so the change was undone. {(failure(add) ?? failure(toggle) ?? failure(remove))?.message}</p>
+    }}
     {errored fallback(e) {
       <p class="error">{e.message}</p>
       <button onClick={() => refresh(todos)}>Retry</button>
@@ -45,9 +53,9 @@ export default component Todos() {
         <ul>
           {for todo in visible key todo.id {
             <li class={todo.done ? 'done' : ''}>
-              <input type="checkbox" checked={todo.done} onChange={() => toggle(todo)} />
+              <input type="checkbox" checked={todo.done} disabled={todo.id.startsWith('new-')} onChange={() => toggle(todo)} />
               <span>{todo.title}</span>
-              <button class="link" title="Delete" onClick={() => remove(todo)}>✕</button>
+              <button class="link" title="Delete" disabled={todo.id.startsWith('new-')} onClick={() => remove(todo)}>✕</button>
             </li>
           }}
         </ul>

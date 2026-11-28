@@ -205,7 +205,7 @@ action add() {
 }
 ```
 
-An action may write sources, await, and call I/O. It compiles to an arrow-function field, and to an `async` one if it awaits. Arrow functions in the view (`onClick={() => …}`) follow the same rules.
+An action may write sources, await, and call I/O. It compiles to an async function field wrapped by the runtime's `action()`, which runs it as a transaction (see [optimistic updates](#optimistic-updates-guess)) and tracks its state. Arrow functions in the view (`onClick={() => …}`) can also write and do I/O, but can't `guess`.
 
 Mutations through the store:
 
@@ -218,6 +218,41 @@ Mutations through the store:
 | `refresh(x)` | Re-sends the request behind `x = await …` |
 
 Records from requests are read-only. Write them with `save`, not `:=`.
+
+### Optimistic updates: `guess`
+
+`guess` shows a change straight away, before the server answers. Every guess belongs to the run of the action that made it:
+
+```gx
+action toggle(todo: Todo) {
+  guess todo.done := !todo.done          // patch the record in the cache now
+  await save(todo, { done: todo.done })
+}
+
+action add() {
+  guess draft := ''                       // clear the input now
+  guess todos := [...todos, { id: `new-${Date.now()}`, title: draft, done: false }]
+  await create('todo', { title: draft, done: false })
+  refresh(todos)
+}
+```
+
+| Guess on | Shows immediately by | When the action succeeds | When it fails |
+| --- | --- | --- | --- |
+| a source (`guess draft := ''`) | writing it | the value stays | the old value is put back |
+| loaded data (`guess todos := […]`) | overlaying the binding's value | the overlay stays until any refresh the action started has landed, then the real data shows | the overlay is dropped |
+| a record field (`guess todo.done := v`) | patching the record in WarpDrive's cache, which updates every reader | the server's response takes over | the field is patched back |
+
+Guesses are undone newest first. `guess` only works directly in an action body. A guess on loaded data lasts only as long as the action, so the action should `refresh` the data (or the change should arrive some other way) or the guess will disappear when it ends.
+
+Two built-ins expose an action's state to the view and to equations:
+
+```gx
+<button disabled={pending(add)}>{pending(add) ? 'Adding…' : 'Add'}</button>
+{if failure(toggle) { <p class="error">Couldn't save: {failure(toggle)?.message}</p> }}
+```
+
+`pending(a)` is true while `a` is running. `failure(a)` is the error from `a`'s last run, or `null`, and resets when `a` runs again. A failed action is also logged, and the promise it returns rejects, so an action that awaits it can catch the failure.
 
 ### Effects: `effect (deps) { … }`
 
@@ -253,8 +288,29 @@ The view is JSX-like markup. Expressions go in single braces:
 | `{errored fallback(e) { … } { … }}` | `{{#if error}}{{#let error as \|e\|}} … {{/let}}{{else}} … {{/if}}` |
 | `{props.children}` | `{{yield}}` |
 | `{/* comment */}` | (removed) |
+| `<style>` | a scoped stylesheet (see below) |
 
 Whitespace follows HTML: a run of whitespace that contains a newline collapses to one space, and whitespace-only lines between tags are dropped.
+
+### Styles
+
+A `<style>` at the top level of a component's view is scoped to that component:
+
+```gx
+component Card(props: { title: string }) {
+  <div class="card"><h3>{props.title}</h3>{props.children}</div>
+  <style>
+    .card { border: 1px solid #ddd; border-radius: 8px; }
+    h3 { margin-top: 0; }               /* only this component's h3 */
+    .card :global(.markdown) a { … }    /* :global() opts out of scoping */
+  </style>
+}
+```
+
+- **In the `.gts` target,** it becomes `<style scoped>` for [ember-scoped-css](https://github.com/auditboard/ember-scoped-css), which scopes it at build time. Your app needs that addon: install it and add its Vite and Babel plugins (see the playground's [`vite.config.mjs`](playground/vite.config.mjs) and [`babel.config.mjs`](playground/babel.config.mjs)). Put the compiled `.gts` under `app/components`, `app/templates` or `app/routes`, which are the directories ember-scoped-css processes (or configure its `additionalRoots`). It needs `RegExp.escape`, which Node has from v24; on Node 22 the playground's Vite config adds a one-line polyfill.
+- **In the `runtime` target,** the compiler scopes it itself, so the playground needs no build plugin. It picks a class from a hash of the component (`gx-1a2b3c`), adds it to each of the component's elements, and adds it to every compound selector.
+
+`<style global>` is emitted as an ordinary, unscoped `<style>`. A scoped `<style>` nested inside an element is refused (`STYLE_PLACEMENT`).
 
 ### I/O and purity
 
@@ -276,6 +332,9 @@ Imports are I/O unless they are marked `pure`, or come from `@warp-drive/utiliti
 | `CYCLE` | Equations that depend on themselves |
 | `UNKNOWN_NAME`, `UNKNOWN_COMPONENT` | A name or tag that isn't defined or imported |
 | `REFRESH_TARGET` | `refresh(x)` where `x` isn't bound with `await` |
+| `GUESS_OUTSIDE_ACTION`, `GUESS_TARGET`, `GUESS_SYNTAX` | `guess` outside an action body, or on something that isn't a source, loaded data or a record field |
+| `ACTION_STATE_TARGET` | `pending(x)` or `failure(x)` where `x` isn't an action |
+| `STYLE_PLACEMENT` | A scoped `<style>` that isn't at the top level of the view |
 | `RESERVED_NAME`, `DUPLICATE_NAME` | Names the generated class needs (`args`, `store`, `__*`), or the same name defined twice |
 | `THIS`, `CHILDREN_OUTSIDE_VIEW`, `TYPE_AS_VALUE`, `KEY_SYNTAX`, `SYNTAX`, … | Smaller structural errors |
 
@@ -289,7 +348,10 @@ Type errors are left to TypeScript. The `.gts` output keeps your type annotation
 | `x = a + b` | `@cached get x() { return this.a + this.b; }` |
 | `x = await request(r)` | `@service store`. A `@cached` getter returns `store.request(r)`, and `getRequestState` (via `@emberscript/runtime`) exposes its state; `get x()` returns the `data` |
 | `refresh(x)` | Bumps a `@tracked` version, which re-sends the request with `cacheOptions.reload` |
-| `action f() {}` | `f = async () => {};` |
+| `action f() {}` | `f = __action(this, "f", async (__t) => {});` |
+| `guess x := v` / `guess r.f := v` | `__t.source(…)` / `__t.binding(…)` / `__t.field(…)` on the action's transaction |
+| `pending(f)` / `failure(f)` | tracked action state from `@emberscript/runtime` |
+| `<style>` | `<style scoped>` (ember-scoped-css) |
 | `x := v` | `this.x = v` |
 | `props.a` | `this.args.a` / `@a` |
 | `loading` / `errored` | `{{#if}}` over getters combining the request states read inside the boundary |
@@ -362,7 +424,7 @@ Useful commands from the repository root:
 ```bash
 npm run build              # build the compiler and runtime
 npm test                   # compiler tests
-npm run compile-examples   # regenerate playground/app/compiled from examples/
+npm run compile-examples   # regenerate playground/app/components/compiled from examples/
 npm run check              # typecheck the packages and the playground (Glint)
 ```
 
@@ -372,7 +434,6 @@ Limitations:
 
 - **No Vite plugin yet:** compile with `gx compile` before building.
 - **Regular expression literals** are not recognised by the scanner that finds where embedded code ends. A regex containing an unbalanced bracket or quote will confuse it, so use `new RegExp(…)` in those cases.
-- **No scoped `<style>`:** a `<style>` element in a view is passed through unchanged.
 - **Loop variables are typed `any`** in generated helpers.
 - **Whole-value writes only:** sources are replaced, not deep-tracked, so you write the whole value.
 - **No `.d.gx` declarations or cross-file checking:** imported `.gx` components are trusted.
@@ -381,7 +442,7 @@ Roadmap:
 
 - A Vite plugin (`.gx` → `.gts` → Embroider) with source maps.
 - Editor support: a language server built from the compiler's diagnostics, and a syntax grammar.
-- Optimistic writes (`guess`) built on WarpDrive's cache, and `affects` to refresh related queries after a mutation.
+- `affects x` on an action, to refresh related queries after a mutation without an explicit `refresh(x)`.
 - Named blocks and contextual components.
 - Typed loop variables and better type flow from request builders.
 

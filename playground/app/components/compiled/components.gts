@@ -1,4 +1,4 @@
-// Compiled from ../../../examples/components.gx by EmberScript. Do not edit.
+// Compiled from ../../../../examples/components.gx by EmberScript. Do not edit.
 import Component from '@glimmer/component';
 import { on } from '@ember/modifier';
 import { tracked, cached } from '@glimmer/tracking';
@@ -10,7 +10,10 @@ interface CardSignature {
 
 class Card extends Component<CardSignature> {
   <template>
-    <div class="card"><h3>{{@title}}</h3>{{yield}}</div>
+    <div class="card"><h3>{{@title}}</h3>{{yield}}</div><style scoped>
+        .card { border: 1px solid #d9d3cb; border-radius: 10px; padding: 14px 18px; max-width: 360px; }
+        h3 { margin-top: 0; color: #e04e39; }
+      </style>
   </template>
 }
 

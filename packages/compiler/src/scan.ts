@@ -220,6 +220,65 @@ export function readStatementEnd(src: string, i: number, isStart: (j: number) =>
  * Returns the offsets (relative to `text`) of every `:=` operator that is in
  * code (not inside a string, comment or the literal part of a template).
  */
+/**
+ * Returns the offsets of every `guess` keyword in code that starts a guess
+ * statement (`guess name := …` / `guess a.b := …`).
+ */
+export function findGuess(text: string): number[] {
+  const out: number[] = [];
+  const re = /\bguess\s+[A-Za-z_$]/g;
+  const code = codeMask(text);
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (code[m.index] && !isIdentChar(text[m.index - 1]) && text[m.index - 1] !== '.') out.push(m.index);
+  }
+  return out;
+}
+
+/** Marks which characters of `text` are code (not inside strings, comments or template literal text). */
+export function codeMask(text: string): boolean[] {
+  const mask = new Array<boolean>(text.length).fill(false);
+  const scan = (from: number, to: number) => {
+    let j = from;
+    while (j < to) {
+      const ch = text[j];
+      if (ch === '"' || ch === "'") {
+        j = skipString(text, j);
+        continue;
+      }
+      if (ch === '`') {
+        let k = j + 1;
+        while (k < text.length && text[k] !== '`') {
+          if (text[k] === '\\') {
+            k += 2;
+            continue;
+          }
+          if (text[k] === '$' && text[k + 1] === '{') {
+            const end = skipBalanced(text, k + 1);
+            scan(k + 2, end - 1);
+            k = end;
+            continue;
+          }
+          k++;
+        }
+        j = k + 1;
+        continue;
+      }
+      if (ch === '/') {
+        const k = skipComment(text, j);
+        if (k !== j) {
+          j = k;
+          continue;
+        }
+      }
+      mask[j] = true;
+      j++;
+    }
+  };
+  scan(0, text.length);
+  return mask;
+}
+
 export function findWalrus(text: string): number[] {
   const out: number[] = [];
   const scan = (from: number, to: number) => {

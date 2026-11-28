@@ -8,7 +8,7 @@
  */
 import { getOwner } from '@ember/owner';
 import { registerDestructor } from '@ember/destroyable';
-import { trackedObject } from '@ember/reactive/collections';
+import { trackedMap, trackedObject } from '@ember/reactive/collections';
 import { createCache, getValue } from '@glimmer/tracking/primitives/cache';
 import { getPromiseState, getRequestState } from '@warp-drive/core/reactive';
 import { recordIdentifierFor } from '@warp-drive/core';
@@ -227,4 +227,157 @@ export async function create(store: AnyStore, type: string, attributes: Record<s
 export async function destroy(store: AnyStore, record: object): Promise<void> {
   const req = deleteRecord(record) as Record<string, any>;
   await store.request(req);
+}
+
+// ---------------------------------------------------------------------------
+// Actions and optimistic updates (`guess`)
+
+interface Guess {
+  value: unknown;
+}
+
+const overlays = new WeakMap<object, Map<string, Guess>>();
+
+function overlayFor(owner: object): Map<string, Guess> {
+  let map = overlays.get(owner);
+  if (!map) overlays.set(owner, (map = trackedMap<string, Guess>()));
+  return map;
+}
+
+/** Reads an `await` binding through any guess an action is holding over it. */
+export function guessed<T>(owner: object, key: string, real: () => T): T {
+  const g = overlayFor(owner).get(key);
+  return g ? (g.value as T) : real();
+}
+
+interface RecordCache {
+  cache: { patch(op: unknown): void };
+}
+
+/**
+ * The guesses made by one run of an action. When the action succeeds, guesses
+ * on sources stay, guesses on records give way to the server's response, and
+ * guesses on loaded data are dropped once the data has been re-requested (if
+ * the action refreshed it) and that request has settled. When the action
+ * fails, every guess is undone, newest first.
+ */
+export class Transaction {
+  #undo: (() => void)[] = [];
+  #settle: (() => Promise<void>)[] = [];
+
+  /** `guess count := value` */
+  source<O extends object, K extends keyof O & string>(owner: O, key: K, value: O[K]): O[K] {
+    const previous = owner[key];
+    owner[key] = value;
+    this.#undo.push(() => {
+      owner[key] = previous;
+    });
+    return value;
+  }
+
+  /** `guess todos := value` on an `await` binding. `request` reads its current request. */
+  binding<T>(owner: object, key: string, request: () => unknown, value: T): T {
+    const map = overlayFor(owner);
+    const guess: Guess = { value };
+    map.set(key, guess);
+    const clear = () => {
+      if (map.get(key) === guess) map.delete(key);
+    };
+    this.#undo.push(clear);
+    this.#settle.push(async () => {
+      try {
+        const q = request();
+        if (q && typeof (q as Promise<unknown>).then === 'function') await q;
+      } catch {
+        // A failed refresh shows through the binding's own error state.
+      }
+      clear();
+    });
+    return value;
+  }
+
+  /** `guess record.field := value`: patches the record in the store's cache. */
+  field<T>(store: RecordCache, record: object, field: string, value: T): T {
+    let key: unknown;
+    try {
+      key = recordIdentifierFor(record);
+    } catch {
+      key = null;
+    }
+    if (!key) throw new Error(`EmberScript: \`guess …${field} := …\` needs a record from the store, but got ${String(record)}`);
+    const previous = (record as Record<string, unknown>)[field];
+    store.cache.patch({ op: 'update', record: key, field, value });
+    this.#undo.push(() => store.cache.patch({ op: 'update', record: key, field, value: previous }));
+    return value;
+  }
+
+  async commit(): Promise<void> {
+    await Promise.all(this.#settle.map((s) => s()));
+  }
+
+  rollback(): void {
+    for (const undo of this.#undo.reverse()) undo();
+    this.#undo = [];
+    this.#settle = [];
+  }
+}
+
+interface ActionState {
+  pending: number;
+  error: unknown;
+}
+
+const actionStates = new WeakMap<object, Map<string, ActionState>>();
+
+function actionState(owner: object, name: string): ActionState {
+  let map = actionStates.get(owner);
+  if (!map) actionStates.set(owner, (map = new Map()));
+  let state = map.get(name);
+  if (!state) map.set(name, (state = trackedObject({ pending: 0, error: null as unknown })));
+  return state;
+}
+
+/**
+ * Wraps an action: runs it in a {@link Transaction}, undoes its guesses if it
+ * throws, and records whether it is running and how it last failed (read with
+ * `pending(action)` and `failure(action)`). The returned promise rejects with
+ * the error, and the error is also logged.
+ */
+export function action<A extends unknown[], R>(
+  owner: object,
+  name: string,
+  fn: (t: Transaction, ...args: A) => Promise<R>,
+): (...args: A) => Promise<R> {
+  const run = async (...args: A): Promise<R> => {
+    const state = actionState(owner, name);
+    const t = new Transaction();
+    state.pending++;
+    state.error = null;
+    try {
+      const result = await fn(t, ...args);
+      await t.commit();
+      return result;
+    } catch (e) {
+      t.rollback();
+      state.error = normalizeError(e);
+      throw e;
+    } finally {
+      state.pending--;
+    }
+  };
+  return (...args: A) => {
+    const promise = run(...args);
+    // Event handlers call actions without awaiting them. Report the failure
+    // here instead of as an unhandled rejection; `await`ing callers still get it.
+    promise.catch((e) => console.error(`EmberScript: action \`${name}\` failed`, e));
+    return promise;
+  };
+}
+
+export function actionPending(owner: object, name: string): boolean {
+  return actionState(owner, name).pending > 0;
+}
+
+export function actionFailure(owner: object, name: string): Error | null {
+  return actionState(owner, name).error as Error | null;
 }

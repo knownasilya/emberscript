@@ -1,0 +1,117 @@
+// Compiled from ../../../../examples/todos.gx by EmberScript. Do not edit.
+import { create as __create, save as __save, destroy as __destroy, request as __request, when as __when, state as __state, value as __value, settle as __settle, guessed as __guessed, action as __action, actionPending as __actionPending, actionFailure as __actionFailure, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
+import { tracked, cached } from '@glimmer/tracking';
+import { on } from '@ember/modifier';
+import Component from '@glimmer/component';
+import { service } from '@ember/service';
+import type { AsyncState, Transaction } from '@emberscript/runtime';
+import type { Store } from '@warp-drive/core';
+
+import { query } from '@warp-drive/utilities/json-api';
+
+type Todo = { id: string; title: string; done: boolean }
+
+interface TodosSignature {
+  Args: {};
+}
+
+export default class Todos extends Component<TodosSignature> {
+  @service declare store: Store;
+
+  @tracked draft = '';
+
+  @tracked showDone = true;
+
+  @tracked __todos_v = 0;
+
+  @cached get __todos_q() {
+    return __when([], () => __request(this.store, this.__todos_v, query('todo', {})));
+  }
+
+  get __todos_s(): AsyncState {
+    return __settle(this, "todos", this.__todos_v, __state(this.__todos_q, 'request'));
+  }
+
+  get todos(): Todo[] {
+    return __guessed(this, "todos", () => __value(this.__todos_s, 'request'));
+  }
+
+  __refresh_todos = () => {
+    this.__todos_v++;
+  };
+
+  @cached get visible() {
+    return this.showDone ? this.todos : this.todos.filter((t) => !t.done);
+  }
+
+  @cached get remaining() {
+    return this.todos.filter((t) => !t.done).length;
+  }
+
+  add = __action(this, "add", async (__t: Transaction) => {
+      const title = this.draft.trim()
+      if (!title) return
+      __t.source(this, "draft", '')
+      // Shown until the new list arrives from the server.
+      __t.binding(this, "todos", () => this.__todos_q, [...this.todos, { id: `new-${Date.now()}`, title, done: false }])
+      await __create(this.store, 'todo', { title, done: false })
+      this.__refresh_todos()
+    });
+
+  toggle = __action(this, "toggle", async (__t: Transaction, todo: Todo) => {
+      __t.field(this.store, todo, "done", !todo.done)
+      await __save(this.store, todo, { done: todo.done })
+    });
+
+  remove = __action(this, "remove", async (__t: Transaction, todo: Todo) => {
+      __t.binding(this, "todos", () => this.__todos_q, this.todos.filter((t) => t.id !== todo.id))
+      await __destroy(this.store, todo)
+      this.__refresh_todos()
+    });
+
+  __e1 = (e: Event) => { e.preventDefault(); this.add() };
+
+  __e2 = (e: Event) => { this.draft = (e.target as HTMLInputElement).value };
+
+  get __e3() {
+    return __actionPending(this, "add");
+  }
+
+  get __e4() {
+    return __actionPending(this, "add") ? 'Adding…' : 'Add';
+  }
+
+  __e5 = () => { this.showDone = !this.showDone };
+
+  get __e6() {
+    return !!(__actionFailure(this, "add") || __actionFailure(this, "toggle") || __actionFailure(this, "remove"));
+  }
+
+  get __e7() {
+    return (__actionFailure(this, "add") ?? __actionFailure(this, "toggle") ?? __actionFailure(this, "remove"))?.message;
+  }
+
+  __e8 = (todo: any) => todo.done ? 'done' : '';
+
+  __e9 = (todo: any) => todo.id.startsWith('new-');
+
+  __e10 = (todo: any) => () => this.toggle(todo);
+
+  __e11 = (todo: any) => todo.id.startsWith('new-');
+
+  __e12 = (todo: any) => () => this.remove(todo);
+
+  get __pending13(): boolean {
+    return __anyPending(this.__todos_s);
+  }
+
+  __e14 = () => this.__refresh_todos();
+
+  get __error15(): Error | null {
+    return __firstError(this.__todos_s);
+  }
+
+  <template>
+    <section class="todos"><form {{on "submit" this.__e1}}><input placeholder="What needs doing?" value={{this.draft}} {{on "input" this.__e2}}><button type="submit" disabled={{this.__e3}}>{{this.__e4}}</button></form><label class="muted"><input type="checkbox" checked={{this.showDone}} {{on "change" this.__e5}}> Show finished </label>{{#if this.__e6}}<p class="error">Couldn't save, so the change was undone. {{this.__e7}}</p>{{/if}}{{#if this.__error15}}{{#let this.__error15 as |e|}}<p class="error">{{e.message}}</p><button {{on "click" this.__e14}}>Retry</button>{{/let}}{{else}}{{#if this.__pending13}} <p class="muted">Loading todos…</p> {{else}}<ul>{{#each this.visible key="id" as |todo|}}<li class={{this.__e8 todo}}><input type="checkbox" checked={{todo.done}} disabled={{this.__e9 todo}} {{on "change" (this.__e10 todo)}}><span>{{todo.title}}</span><button class="link" title="Delete" disabled={{this.__e11 todo}} {{on "click" (this.__e12 todo)}}>✕</button></li>{{/each}}</ul><p class="muted">{{this.remaining}} left</p>{{/if}}{{/if}}</section>
+  </template>
+}

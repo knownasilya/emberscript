@@ -1,5 +1,5 @@
 import { parseExpression } from '@babel/parser';
-import { findWalrus } from './scan.js';
+import { findGuess, findWalrus } from './scan.js';
 import type { Src } from './ast.js';
 
 export type BindingKind =
@@ -20,7 +20,7 @@ export interface Binding {
   name: string;
 }
 
-export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy']);
+export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure']);
 
 /** Globals that are fine to reference. Calls to the ones in IO_GLOBALS are I/O. */
 export const GLOBALS = new Set([
@@ -49,6 +49,8 @@ export interface WalkOptions {
   params?: string[];
   /** The code is the awaited call of an `await` equation: its outermost call may be I/O. */
   awaitCall?: boolean;
+  /** `guess` statements are allowed at the top level of this block (an action body). */
+  guess?: boolean;
   /** Describes the context for error messages, e.g. "an equation". */
   context?: string;
 }
@@ -74,6 +76,8 @@ export interface WalkResult {
   hasAwait: boolean;
   usesStore: boolean;
   runtime: Set<string>;
+  /** Number of `guess` statements. */
+  guesses: number;
 }
 
 interface Edit {
@@ -153,6 +157,10 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
   const walrus = findWalrus(src.text);
   let text = src.text;
   for (const m of walrus) text = text.slice(0, m) + ' =' + text.slice(m + 2);
+  // `guess x := v` becomes `$gues, x  = v` (same length) so Babel can parse it.
+  for (const g of findGuess(src.text)) text = text.slice(0, g) + '$gues,' + text.slice(g + 6);
+  /** Walrus offsets inside ranges that a guess rewrites wholesale. */
+  const consumed = new Set<number>();
 
   const prefix = opts.mode === 'block' ? '(async () => ' : '';
   const suffix = opts.mode === 'block' ? ')' : '';
@@ -167,6 +175,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
     hasAwait: false,
     usesStore: false,
     runtime: new Set(),
+    guesses: 0,
   };
 
   let ast: any;
@@ -390,7 +399,20 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       const b = opts.resolve(callee.name);
       if (b?.kind === 'builtin') {
         const name = callee.name;
-        ioCheck(node, `\`${name}(…)\``, fnDepth, allowIo && name === 'request');
+        if (name !== 'pending' && name !== 'failure') ioCheck(node, `\`${name}(…)\``, fnDepth, allowIo && name === 'request');
+        if (name === 'pending' || name === 'failure') {
+          const arg = node.arguments[0];
+          const ab = arg?.type === 'Identifier' && !lookupLocal(arg.name, scope) ? opts.resolve(arg.name) : undefined;
+          if (node.arguments.length !== 1 || ab?.kind !== 'action') {
+            report('ACTION_STATE_TARGET', `\`${name}(x)\` takes the name of an action`, node);
+          } else {
+            const fnName = name === 'pending' ? 'actionPending' : 'actionFailure';
+            result.runtime.add(fnName);
+            result.reads.push({ name: arg.name, deferred: fnDepth > 0, start: abs(arg), end: absEnd(arg) });
+            edits.push({ start: rel(node), end: node.end - P, text: `__${fnName}(this, ${JSON.stringify(arg.name)})` });
+          }
+          return;
+        }
         if (name === 'refresh') {
           const arg = node.arguments[0];
           const ab = arg?.type === 'Identifier' ? opts.resolve(arg.name) : undefined;
@@ -419,6 +441,65 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
     }
     visit(callee, scope, fnDepth);
     for (const a of node.arguments) visit(a, scope, fnDepth);
+  };
+
+  const markWalrusConsumed = (from: number, to: number) => {
+    for (const m of walrus) if (m >= from && m < to) consumed.add(m);
+  };
+
+  /** `guess target := value`: an optimistic write, undone if the action fails. */
+  const visitGuess = (seq: any, scope: Scope | null, fnDepth: number) => {
+    const marker = seq.expressions[0];
+    const a = seq.expressions[1];
+    edits.push({ start: rel(marker), end: a ? rel(a) : marker.end - P + 1, text: '' });
+    if (!opts.guess || fnDepth > 0) {
+      report('GUESS_OUTSIDE_ACTION', '`guess` can only be used directly in an action body', marker);
+    }
+    if (seq.expressions.length !== 2 || a.type !== 'AssignmentExpression' || !isWalrusAssign(a)) {
+      report('GUESS_SYNTAX', 'write `guess name := value` or `guess record.field := value`', seq);
+      for (const x of seq.expressions.slice(1)) visit(x, scope, fnDepth);
+      return;
+    }
+    result.guesses++;
+    const left = a.left;
+    const between = { start: left.end - P, end: rel(a.right) };
+    markWalrusConsumed(between.start, between.end);
+    if (left.type === 'Identifier') {
+      const b = lookupLocal(left.name, scope) ? undefined : opts.resolve(left.name);
+      if (b?.kind === 'source') {
+        result.writes.push(left.name);
+        edits.push({ start: rel(left), end: between.end, text: `__t.source(this, ${JSON.stringify(left.name)}, ` });
+      } else if (b?.kind === 'await') {
+        edits.push({
+          start: rel(left),
+          end: between.end,
+          text: `__t.binding(this, ${JSON.stringify(left.name)}, () => this.__${left.name}_q, `,
+        });
+      } else {
+        report('GUESS_TARGET', `\`guess\` writes a source, loaded data (\`x = await …\`) or a field of a record; \`${left.name}\` is none of these`, left);
+        visit(a.right, scope, fnDepth);
+        return;
+      }
+      edits.push({ start: a.right.end - P, end: a.right.end - P, text: ')' });
+      visit(a.right, scope, fnDepth);
+      return;
+    }
+    if ((left.type === 'MemberExpression' || left.type === 'OptionalMemberExpression') && !left.computed && left.property.type === 'Identifier') {
+      const root = targetRoot(left);
+      const rb = root && !lookupLocal(root.name, scope) ? opts.resolve(root.name) : undefined;
+      if (rb?.kind === 'source') {
+        report('MEMBER_WRITE', `\`${root.name}\` is a source: guess the whole value, \`guess ${root.name} := { ...${root.name}, … }\``, left);
+        return;
+      }
+      result.usesStore = true;
+      edits.push({ start: rel(left), end: rel(left), text: '__t.field(this.store, ' });
+      edits.push({ start: left.object.end - P, end: between.end, text: `, ${JSON.stringify(left.property.name)}, ` });
+      edits.push({ start: a.right.end - P, end: a.right.end - P, text: ')' });
+      visit(left.object, scope, fnDepth);
+      visit(a.right, scope, fnDepth);
+      return;
+    }
+    report('GUESS_TARGET', '`guess` writes a name or `record.field`', left);
   };
 
   const visit = (node: any, scope: Scope | null, fnDepth: number): void => {
@@ -518,6 +599,15 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       case 'UpdateExpression':
         visitWrite(node, node.argument, scope, fnDepth, false);
         return;
+      case 'ExpressionStatement': {
+        const e = node.expression;
+        if (e.type === 'SequenceExpression' && e.expressions[0]?.type === 'Identifier' && e.expressions[0].name === '$gues') {
+          visitGuess(e, scope, fnDepth);
+          return;
+        }
+        visit(e, scope, fnDepth);
+        return;
+      }
       case 'AwaitExpression':
         if (!opts.imperative && fnDepth === 0) {
           report(
@@ -569,7 +659,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
   }
 
   // `x := e` was parsed as `x  = e`; tidy the doubled space.
-  for (const m of walrus) edits.push({ start: m, end: m + 2, text: '=' });
+  for (const m of walrus) if (!consumed.has(m)) edits.push({ start: m, end: m + 2, text: '=' });
 
   result.ok = true;
   result.ast = ast;

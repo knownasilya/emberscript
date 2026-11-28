@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from '@babel/parser';
 import { describe, expect, it } from 'vitest';
-import { compile, parseModule, stripTypes } from '../src/index.js';
+import { compile, parseModule, scopeCss, stripTypes } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples');
 
@@ -245,7 +245,7 @@ describe('code generation (.gts)', () => {
 
   it('lowers mutations to runtime helpers that take the store', () => {
     const code = gts(comp('  action add() {\n    await create("todo", { title: "x" })\n  }\n  <button onClick={() => add()}>+</button>'));
-    expect(code).toContain('add = async () => {');
+    expect(code).toContain('add = __action(this, "add", async (__t: Transaction) => {');
     expect(code).toContain('await __create(this.store, "todo", { title: "x" })');
     expect(code).toMatch(/create as __create/);
   });
@@ -261,6 +261,42 @@ describe('code generation (.gts)', () => {
   });
 });
 
+describe('optimistic updates', () => {
+  const head = "import { query } from '@warp-drive/utilities/json-api'\ntype T = { id: string; done: boolean }";
+  const base = "  source n := 0\n  todos: T[] = await request(query('todo', {}))\n";
+
+  it('lowers guesses on sources, loaded data and record fields', () => {
+    const code = gts(
+      comp(
+        `${base}  action go(todo: T) {\n    guess n := n + 1\n    guess todos := todos.filter((t) => t !== todo)\n    guess todo.done := !todo.done\n    await save(todo, { done: todo.done })\n  }\n  <p />`,
+        head,
+      ),
+    );
+    expect(code).toContain('go = __action(this, "go", async (__t: Transaction, todo: T) => {');
+    expect(code).toContain('__t.source(this, "n", this.n + 1)');
+    expect(code).toContain('__t.binding(this, "todos", () => this.__todos_q, this.todos.filter((t) => t !== todo))');
+    expect(code).toContain('__t.field(this.store, todo, "done", !todo.done)');
+    expect(code).toContain('return __guessed(this, "todos", () => __value(this.__todos_s, \'request\'));');
+  });
+
+  it('exposes pending(action) and failure(action) to the view', () => {
+    const code = gts(comp(`  action go() {}\n  <button disabled={pending(go)}>{failure(go)?.message}</button>`));
+    expect(code).toContain('__actionPending(this, "go")');
+    expect(code).toContain('__actionFailure(this, "go")?.message');
+  });
+
+  const refused: [string, string][] = [
+    ['GUESS_OUTSIDE_ACTION', `${base}  <button onClick={() => { guess n := 1 }} />`],
+    ['GUESS_TARGET', `${base}  d = n * 2\n  action go() { guess d := 1 }\n  <p />`],
+    ['MEMBER_WRITE', `  source s := { a: 1 }\n  action go() { guess s.a := 2 }\n  <p />`],
+    ['GUESS_SYNTAX', `${base}  action go() { guess n }\n  <p />`],
+    ['ACTION_STATE_TARGET', `${base}  <p>{pending(n)}</p>`],
+  ];
+  for (const [code, body] of refused) {
+    it(`refuses ${code}`, () => expect(codes(comp(body, head))).toContain(code));
+  }
+});
+
 describe('code generation (runtime)', () => {
   it('uses runtime cells and the runtime template compiler', () => {
     const { code } = compile(comp('  source count: number := 0\n  <p>{count}</p>'), { target: 'runtime' });
@@ -268,6 +304,42 @@ describe('code generation (runtime)', () => {
     expect(code).toContain('__template("<p>{{this.count}}</p>"');
     expect(code).toContain('__exports.default = App;');
     expect(code).not.toContain(': number');
+  });
+});
+
+describe('scoped styles', () => {
+  const src = 'export default component Card() {\n  <div class="card"><h3>Hi</h3></div>\n  <style>\n    .card h3 { color: red; }\n  </style>\n}';
+
+  it('emits <style scoped> for ember-scoped-css in the .gts target', () => {
+    expect(gts(src)).toContain('<style scoped>');
+  });
+
+  it('scopes selectors and elements itself in the runtime target', () => {
+    const { code } = compile(src, { target: 'runtime' });
+    const cls = /gx-[a-z0-9]+/.exec(code)![0];
+    expect(code).toContain(`<div class=\\"card ${cls}\\"><h3 class=\\"${cls}\\">Hi</h3></div>`);
+    expect(code).toContain(`.card.${cls} h3.${cls} { color: red; }`);
+  });
+
+  it('leaves <style global> alone', () => {
+    const code = gts(src.replace('<style>', '<style global>'));
+    expect(code).toContain('<style>\n');
+    expect(code).not.toContain('scoped');
+  });
+
+  it('requires scoped styles at the top level of the view', () => {
+    expect(codes('export default component A() {\n  <div><style>p {}</style></div>\n}')).toContain('STYLE_PLACEMENT');
+  });
+
+  it('rewrites selector lists, combinators, pseudo-elements, at-rules and :global()', () => {
+    const out = scopeCss(
+      'a, .b > c:hover::before { x: 1 }\n@media (min-width: 1px) { .d + .e ~ f { y: 2 } }\n@keyframes k { from { z: 0 } }\n.g :global(.h) { }',
+      's',
+    );
+    expect(out).toContain('a.s, .b.s > c:hover.s::before { x: 1 }');
+    expect(out).toContain('.d.s + .e.s ~ f.s { y: 2 }');
+    expect(out).toContain('@keyframes k { from { z: 0 } }');
+    expect(out).toContain('.g.s .h { }');
   });
 });
 

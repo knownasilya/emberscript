@@ -1,4 +1,4 @@
-// Compiled from ../../../examples/counter.gx by EmberScript. Do not edit.
+// Compiled from ../../../../examples/counter.gx by EmberScript. Do not edit.
 import { tracked, cached } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';

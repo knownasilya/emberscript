@@ -1,11 +1,11 @@
 // Renders the examples as compiled ahead of time by `gx compile` (the `.gts`
 // target), as a check that the build-time output works in a real Ember app.
-// `npm run compile-examples` regenerates app/compiled/.
-import Counter from 'playground/compiled/counter';
-import Components from 'playground/compiled/components';
-import Profile from 'playground/compiled/profile';
-import Todos from 'playground/compiled/todos';
-import Clock from 'playground/compiled/clock';
+// `npm run compile-examples` regenerates app/components/compiled/.
+import Counter from 'playground/components/compiled/counter';
+import Components from 'playground/components/compiled/components';
+import Profile from 'playground/components/compiled/profile';
+import Todos from 'playground/components/compiled/todos';
+import Clock from 'playground/components/compiled/clock';
 
 <template>
   <div class="compiled-page preview-surface">

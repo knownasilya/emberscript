@@ -1,4 +1,4 @@
-// Compiled from ../../../examples/clock.gx by EmberScript. Do not edit.
+// Compiled from ../../../../examples/clock.gx by EmberScript. Do not edit.
 import { tracked, cached } from '@glimmer/tracking';
 import { effect as __effect } from '@emberscript/runtime';
 import { on } from '@ember/modifier';
