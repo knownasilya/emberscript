@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./xstate": {
+      "types": "./dist/xstate.d.ts",
+      "import": "./dist/xstate.js"
     }
   },
   "files": [
@@ -23,14 +27,16 @@
   "peerDependencies": {
     "@warp-drive/core": ">=5.9.0",
     "@warp-drive/utilities": ">=5.9.0",
-    "ember-source": ">=7.0.0"
+    "ember-source": ">=7.0.0",
+    "xstate": ">=6.0.0-beta.6"
   },
   "devDependencies": {
     "typescript": "^5.9.0",
     "ember-source": "~7.4.0",
     "@warp-drive/core": "~5.9.1",
     "@warp-drive/utilities": "~5.9.1",
-    "@glimmer/component": "^2.2.1"
+    "@glimmer/component": "^2.2.1",
+    "xstate": "6.0.0-beta.6"
   },
   "ember-addon": {
     "version": 2,
@@ -39,5 +45,10 @@
   },
   "dependencies": {
     "@embroider/addon-shim": "^1.10.0"
+  },
+  "peerDependenciesMeta": {
+    "xstate": {
+      "optional": true
+    }
   }
 }

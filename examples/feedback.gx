@@ -1,0 +1,84 @@
+// Behaviour as a state machine (XState v6). The machine decides what can
+// happen when; the template reads its state and sends it events. Type
+// "fail" in the comment to see the error path, and watch the state below.
+import { createAsyncLogic, types } from 'xstate'
+
+const sendFeedback = createAsyncLogic({
+  run: async ({ input }: { input: { rating: number; comment: string } }) => {
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    if (input.comment.toLowerCase().includes('fail')) throw new Error('The server said no (your comment mentions "fail").')
+    return { id: Date.now() }
+  },
+})
+
+export default component Feedback() {
+  machine feedback = {
+    schemas: {
+      context: types<{ rating: number; comment: string; error: string | null }>(),
+      events: { good: types<{}>(), bad: types<{}>(), edit: types<{ comment: string }>(), submit: types<{}>(), back: types<{}>() },
+    },
+    initial: 'prompt',
+    context: { rating: 0, comment: '', error: null },
+    states: {
+      prompt: {
+        on: {
+          good: ({ context }) => ({ target: 'thanks', context: { ...context, rating: 5 } }),
+          bad: ({ context }) => ({ target: 'form', context: { ...context, rating: 1 } }),
+        },
+      },
+      form: {
+        on: {
+          edit: ({ context, event }) => ({ context: { ...context, comment: event.comment, error: null } }),
+          submit: ({ context }) => {
+            if (context.comment.trim().length < 5) return { context: { ...context, error: 'Tell us a little more (at least 5 characters).' } }
+            return { target: 'submitting' }
+          },
+          back: { target: 'prompt' },
+        },
+      },
+      submitting: {
+        tags: ['busy'],
+        invoke: {
+          src: sendFeedback,
+          input: ({ context }) => ({ rating: context.rating, comment: context.comment }),
+          onDone: { target: 'thanks' },
+          onError: ({ context, event }) => ({ target: 'form', context: { ...context, error: String((event.error as Error).message) } }),
+        },
+      },
+      thanks: {
+        after: { '3s': ({ context }) => ({ target: 'prompt', context: { ...context, comment: '', error: null } }) },
+      },
+    },
+  }
+
+  busy = feedback.hasTag('busy')
+  stateName = JSON.stringify(feedback.value)
+
+  <template>
+    <div class="feedback">
+      {#if feedback.matches('prompt')}
+        <p>How was your experience?</p>
+        <button {on "click" () => feedback.send('good')}>👍 Good</button>
+        <button {on "click" () => feedback.send('bad')}>👎 Not great</button>
+      {else if feedback.matches('thanks')}
+        <p class="thanks">Thanks for the feedback! (back to the start in 3s)</p>
+      {else}
+        <p>Sorry to hear that. What went wrong?</p>
+        <textarea rows="3" value={feedback.context.comment} disabled={busy}
+          {on "input" (e: Event) => feedback.send('edit', { comment: (e.target as HTMLTextAreaElement).value })}></textarea>
+        {#if feedback.context.error}
+          <p class="error">{feedback.context.error}</p>
+        {/if}
+        <button {on "click" () => feedback.send('back')} disabled={busy}>Back</button>
+        <button {on "click" () => feedback.send('submit')} disabled={busy}>{busy ? 'Sending…' : 'Send'}</button>
+      {/if}
+      <p class="state">state: <code>{stateName}</code></p>
+    </div>
+    <style>
+      .feedback { max-width: 420px; }
+      textarea { width: 100%; font: inherit; }
+      .thanks { color: #2f7d4f; }
+      .state { color: #77716a; font-size: 12px; margin-top: 14px; }
+    </style>
+  </template>
+}

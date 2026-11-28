@@ -3,6 +3,7 @@ import components from '../../../examples/components.gx?raw';
 import profile from '../../../examples/profile.gx?raw';
 import todos from '../../../examples/todos.gx?raw';
 import clock from '../../../examples/clock.gx?raw';
+import feedback from '../../../examples/feedback.gx?raw';
 import mistakes from '../../../examples/mistakes.gx?raw';
 
 export interface Example {
@@ -17,5 +18,6 @@ export const EXAMPLES: Example[] = [
   { id: 'profile', title: 'Loading data with WarpDrive', source: profile },
   { id: 'todos', title: 'Todos: create, save, destroy', source: todos },
   { id: 'clock', title: 'Effects', source: clock },
+  { id: 'feedback', title: 'State machines (XState)', source: feedback },
   { id: 'mistakes', title: 'What the checker refuses', source: mistakes },
 ];

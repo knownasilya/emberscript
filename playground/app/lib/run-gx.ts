@@ -10,6 +10,8 @@ import * as modifier from '@ember/modifier';
 import * as helper from '@ember/helper';
 import * as templateRuntime from '@ember/template-compiler/runtime';
 import * as emberscriptRuntime from '@emberscript/runtime';
+import * as emberscriptXState from '@emberscript/runtime/xstate';
+import * as xstate from 'xstate';
 import * as jsonApi from '@warp-drive/utilities/json-api';
 import * as reactive from '@warp-drive/core/reactive';
 
@@ -20,6 +22,8 @@ const MODULES: Record<string, unknown> = {
   '@ember/helper': helper,
   '@ember/template-compiler/runtime': templateRuntime,
   '@emberscript/runtime': emberscriptRuntime,
+  '@emberscript/runtime/xstate': emberscriptXState,
+  xstate,
   '@warp-drive/utilities/json-api': jsonApi,
   '@warp-drive/core/reactive': reactive,
 };

@@ -429,6 +429,11 @@ class ComponentGen {
         this.usesStore ||= w.usesStore;
         break;
       }
+      case 'machine': {
+        const w = this.walk(member.expr, { ...base, mode: 'expr', imperative: false, context: 'a machine definition' });
+        this.info.set(member.name, { member, reads: w.reads, walk: w });
+        break;
+      }
       case 'effect':
         break;
     }
@@ -559,6 +564,18 @@ class ComponentGen {
       case 'effect':
         this.emitEffect(member);
         break;
+      case 'machine': {
+        // One actor per component instance, started now and stopped when the
+        // component is destroyed. A config object literal is turned into a
+        // machine with createMachine; anything else is used as actor logic.
+        const w = info!.walk!;
+        const machine = this.m.use('@emberscript/runtime/xstate', 'machine', '__machine');
+        let ast = w.ast;
+        while (ast?.type?.startsWith('TS')) ast = ast.expression;
+        const logic = ast?.type === 'ObjectExpression' ? `${this.m.use('xstate', 'createMachine', '__createMachine')}(${w.code})` : w.code;
+        this.classMembers.push(`${member.name} = ${machine}(this, ${logic});`);
+        break;
+      }
     }
   }
 
@@ -946,6 +963,7 @@ class ComponentGen {
       case 'equation':
       case 'await':
       case 'action':
+      case 'machine':
         return ['this', n.name, ...segs].join('.');
       case 'local':
         return [n.name, ...segs].join('.');

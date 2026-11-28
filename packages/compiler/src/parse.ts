@@ -12,6 +12,7 @@ import type {
   FnItem,
   ImportItem,
   ImportName,
+  MachineMember,
   MarkupNode,
   Member,
   Module,
@@ -36,7 +37,7 @@ const VOID_ELEMENTS = new Set([
 ]);
 
 /** Pure-by-default import sources: request builders and other side-effect-free helpers. */
-const PURE_MODULES = [/^@warp-drive\/utilities(\/|$)/, /\.gx$/];
+const PURE_MODULES = [/^@warp-drive\/utilities(\/|$)/, /^xstate(\/|$)/, /\.gx$/];
 
 export function parseModule(src: string): Module {
   return new Parser(src).module();
@@ -279,7 +280,7 @@ class Parser {
     const src = this.src;
     const ch = src[j];
     if (ch === '}' || src.startsWith('<template', j)) return true;
-    for (const w of ['source', 'action', 'effect']) if (wordAt(src, j, w)) return true;
+    for (const w of ['source', 'action', 'effect', 'machine']) if (wordAt(src, j, w)) return true;
     const name = readIdent(src, j);
     if (!name) return false;
     const k = skipInlineTrivia(src, j + name.length);
@@ -319,6 +320,7 @@ class Parser {
       if (wordAt(src, i, 'source')) m = this.source(i);
       else if (wordAt(src, i, 'action')) m = this.action(i);
       else if (wordAt(src, i, 'effect')) m = this.effect(i);
+      else if (wordAt(src, i, 'machine') && /^machine\s+[A-Za-z_$]/.test(src.slice(i, i + 40))) m = this.machine(i);
       else if (readIdent(src, i)) m = this.equation(i);
       else this.fail('UNEXPECTED', 'expected `source`, `action`, `effect`, an equation (`name = …`) or the `<template>`', i);
       members.push(m);
@@ -407,6 +409,20 @@ class Parser {
       return { kind: 'await', name, type, expr: call, catchParam, catchExpr, span, nameSpan };
     }
     return { kind: 'equation', name, type, expr, span, nameSpan };
+  }
+
+  private machine(start: number): MachineMember {
+    const src = this.src;
+    let i = skipTrivia(src, start + 'machine'.length);
+    const nameStart = i;
+    const { name, end: nameEnd } = this.ident(i, 'a machine name');
+    i = skipTrivia(src, nameEnd);
+    if (!isPlainEquals(src, i)) this.fail('MACHINE_SYNTAX', 'write `machine name = { initial: …, states: { … } }` or `machine name = someMachine`', i);
+    i = skipTrivia(src, i + 1);
+    const end = readStatementEnd(src, i, this.isMemberStart);
+    const expr = trimSrc(src, i, end);
+    if (!expr.text) this.fail('MACHINE_SYNTAX', 'expected a machine config or machine logic', i);
+    return { kind: 'machine', name, expr, span: { start, end }, nameSpan: { start: nameStart, end: nameEnd } };
   }
 
   private action(start: number): ActionMember {

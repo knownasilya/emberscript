@@ -116,7 +116,16 @@ export interface EffectMember {
   span: Span;
 }
 
-export type Member = SourceMember | EquationMember | AwaitMember | ActionMember | EffectMember;
+/** `machine name = …`: an XState machine config (object literal) or actor logic, run as an actor per component. */
+export interface MachineMember {
+  kind: 'machine';
+  name: string;
+  expr: Src;
+  span: Span;
+  nameSpan: Span;
+}
+
+export type Member = SourceMember | EquationMember | AwaitMember | ActionMember | EffectMember | MachineMember;
 
 export interface ArgDecl {
   name: string;

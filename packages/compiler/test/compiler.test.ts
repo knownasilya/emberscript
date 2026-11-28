@@ -380,6 +380,35 @@ describe('routing', () => {
   });
 });
 
+describe('state machines (XState)', () => {
+  const config = "{ initial: 'off', states: { off: { on: { toggle: { target: 'on' } } }, on: { on: { toggle: { target: 'off' } } } } }";
+
+  it('runs a config literal as an actor per component, with reactive reads', () => {
+    const code = gts(comp(`  machine light = ${config}\n  isOn = light.matches('on')\n<button {on "click" () => light.send('toggle')}>{isOn ? 'On' : 'Off'} {light.value}</button>`));
+    expect(code).toContain("import { machine as __machine } from '@emberscript/runtime/xstate';");
+    expect(code).toContain("import { createMachine as __createMachine } from 'xstate';");
+    expect(code).toContain("light = __machine(this, __createMachine({ initial: 'off'");
+    expect(code).toContain("return this.light.matches('on');");
+    expect(code).toContain("__e1 = () => this.light.send('toggle');");
+    expect(code).toContain('{{this.light.value}}');
+  });
+
+  it('accepts existing machine logic', () => {
+    const code = gts(comp('  machine light = lightMachine\n<p>{light.value}</p>', "import { lightMachine } from './light.js'"));
+    expect(code).toContain('light = __machine(this, lightMachine);');
+    expect(code).not.toContain('createMachine');
+  });
+
+  it('treats send() as I/O and the machine as read-only', () => {
+    expect(codes(comp(`  machine light = ${config}\n  x = light.send('toggle')\n<p />`))).toContain('IO_IN_DERIVATION');
+    expect(codes(comp(`  machine light = ${config}\n<button {on "click" () => { light := null }} />`))).toContain('WRITE_TO_NON_SOURCE');
+  });
+
+  it('does not need loading or error boundaries', () => {
+    expect(codes(comp(`  machine light = ${config}\n<p>{light.context}</p>`))).toEqual([]);
+  });
+});
+
 describe('scoped styles', () => {
   const src = 'export default component Card() {\n  <template>\n    <div class="card"><h3>Hi</h3></div>\n    <style>\n      .card h3 { color: red; }\n    </style>\n  </template>\n}';
 

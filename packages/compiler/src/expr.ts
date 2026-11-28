@@ -7,6 +7,7 @@ export type BindingKind =
   | 'equation'
   | 'await'
   | 'action'
+  | 'machine' // an XState actor run by the component
   | 'arg' // a component argument, `@name` (resolved by its `@`-prefixed name)
   | 'local' // a markup block local (`for` item/index, `errored` param)
   | 'module' // a pure module-level value: pure import, fn, const, component
@@ -260,6 +261,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       case 'equation':
       case 'await':
       case 'action':
+      case 'machine':
         result.reads.push({ name, deferred: fnDepth > 0, start: abs(node), end: absEnd(node) });
         return `this.${name}`;
       case 'arg':
@@ -393,6 +395,8 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
           `\`${root.name}\` is loaded data: only sources are written. Change records with \`save(${root.name}, { … })\``,
           target,
         );
+      } else if (b.kind === 'machine') {
+        report('WRITE_TO_NON_SOURCE', `\`${root.name}\` is a machine: change it by sending an event, \`${root.name}.send('…')\``, target);
       } else if (b.kind === 'arg') {
         report('WRITE_TO_ARG', `\`@${root.name.slice(1)}\` is an argument, and arguments are read-only: have the parent pass a callback and call it instead`, target);
       } else if (b.kind === 'local') {
@@ -469,6 +473,17 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       if (b?.kind === 'module-io') ioCheck(node, `\`${callee.name}(…)\` (an import not marked \`pure\`)`, fnDepth, allowIo);
       else if (b?.kind === 'action') ioCheck(node, `calling the action \`${callee.name}\``, fnDepth, allowIo);
       else if (!b && IO_GLOBALS.has(callee.name)) ioCheck(node, `\`${callee.name}(…)\``, fnDepth, allowIo);
+    }
+    // `machine.send(…)` changes the machine's state: imperative only.
+    if (
+      (callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression') &&
+      callee.object.type === 'Identifier' &&
+      !callee.computed &&
+      callee.property.name === 'send' &&
+      !lookupLocal(callee.object.name, scope) &&
+      resolve(callee.object.name)?.kind === 'machine'
+    ) {
+      ioCheck(node, `sending an event to \`${callee.object.name}\``, fnDepth, false);
     }
     visit(callee, scope, fnDepth);
     for (const a of node.arguments) visit(a, scope, fnDepth);
