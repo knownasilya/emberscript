@@ -23,7 +23,10 @@ export interface Binding {
 /** Stands in for `@` in argument names while Babel parses the code. */
 const ARG = '\u00aa';
 
-export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure']);
+export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate']);
+
+/** Router built-ins: reactive reads, and `navigate` (a transition, so I/O). */
+const ROUTER_BUILTINS = new Set(['urlFor', 'isActive', 'navigate']);
 
 /** Globals that are fine to reference. Calls to the ones in IO_GLOBALS are I/O. */
 export const GLOBALS = new Set([
@@ -78,6 +81,7 @@ export interface WalkResult {
   /** `await` used at the top level of a block (so the enclosing function must be async). */
   hasAwait: boolean;
   usesStore: boolean;
+  usesRouter: boolean;
   runtime: Set<string>;
   /** Number of `guess` statements. */
   guesses: number;
@@ -184,6 +188,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
     moduleRefs: new Set(),
     hasAwait: false,
     usesStore: false,
+    usesRouter: false,
     runtime: new Set(),
     guesses: 0,
   };
@@ -415,6 +420,16 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       const b = resolve(callee.name);
       if (b?.kind === 'builtin') {
         const name = callee.name;
+        if (ROUTER_BUILTINS.has(name)) {
+          if (name === 'navigate') ioCheck(node, '`navigate(…)` (a route transition)', fnDepth, false);
+          result.usesRouter = true;
+          result.runtime.add(name);
+          edits.push({ start: rel(callee), end: callee.end - P, text: `__${name}` });
+          const open = text.indexOf('(', callee.end - P);
+          edits.push({ start: open + 1, end: open + 1, text: node.arguments.length ? 'this.router, ' : 'this.router' });
+          for (const a of node.arguments) visit(a, scope, fnDepth);
+          return;
+        }
         if (name !== 'pending' && name !== 'failure') ioCheck(node, `\`${name}(…)\``, fnDepth, allowIo && name === 'request');
         if (name === 'pending' || name === 'failure') {
           const arg = node.arguments[0];

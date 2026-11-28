@@ -1,0 +1,28 @@
+// /demo: a landing page. navigate() is a route transition, so like other I/O
+// it happens in an action or event handler.
+import { query } from '@warp-drive/utilities/json-api'
+
+type Post = { id: string; title: string }
+
+export default component Home() {
+  posts: Post[] = await request(query('post', {}))
+
+  action readLatest() {
+    const latest = posts.at(-1)
+    if (latest) await navigate('demo.post', latest.id)
+  }
+
+  <template>
+    <h2>Welcome</h2>
+    <p>Each page here is a route template written in EmberScript.</p>
+    {#errored}
+      {#loading}
+        <button {on "click" () => readLatest()}>Read the latest post</button>
+      {else}
+        <p>…</p>
+      {/loading}
+    {else as |e|}
+      <p class="error">{e.message}</p>
+    {/errored}
+  </template>
+}

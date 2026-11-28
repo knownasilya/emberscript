@@ -347,6 +347,7 @@ export function action<A extends unknown[], R>(
   owner: object,
   name: string,
   fn: (t: Transaction, ...args: A) => Promise<R>,
+  waitFor?: () => unknown[],
 ): (...args: A) => Promise<R> {
   const run = async (...args: A): Promise<R> => {
     const state = actionState(owner, name);
@@ -354,6 +355,7 @@ export function action<A extends unknown[], R>(
     state.pending++;
     state.error = null;
     try {
+      if (waitFor) await ready(waitFor);
       const result = await fn(t, ...args);
       await t.commit();
       return result;
@@ -374,10 +376,56 @@ export function action<A extends unknown[], R>(
   };
 }
 
+/**
+ * Waits until the requests an action reads have settled. A request whose
+ * inputs depend on another one only starts once that one has loaded, so this
+ * re-reads the list until nothing is blocked any more.
+ */
+async function ready(waitFor: () => unknown[]): Promise<void> {
+  for (let round = 0; round < 10; round++) {
+    const qs = waitFor();
+    const pending = qs.filter((q): q is Promise<unknown> => !!q && typeof (q as Promise<unknown>).then === 'function');
+    const blocked = qs.some((q) => isBlocked(q) && q.__blocked.isPending);
+    await Promise.allSettled(pending);
+    if (!blocked) return;
+  }
+}
+
 export function actionPending(owner: object, name: string): boolean {
   return actionState(owner, name).pending > 0;
 }
 
 export function actionFailure(owner: object, name: string): Error | null {
   return actionState(owner, name).error as Error | null;
+}
+
+// ---------------------------------------------------------------------------
+// Routing
+
+interface Router {
+  urlFor(...args: unknown[]): string;
+  isActive(...args: unknown[]): boolean;
+  transitionTo(...args: unknown[]): unknown;
+}
+
+/** Looks up the `router` service from a component's owner. */
+export function routerFor(component: object): Router {
+  const router = getOwner(component)?.lookup('service:router') as Router | undefined;
+  if (!router) throw new Error('EmberScript: no `router` service. Routing built-ins need an Ember application.');
+  return router;
+}
+
+/** `urlFor('posts.show', id)`: the URL for a route (reactive). */
+export function urlFor(router: Router, ...args: unknown[]): string {
+  return router.urlFor(...args);
+}
+
+/** `isActive('posts')`: whether a route is currently active (reactive). */
+export function isActive(router: Router, ...args: unknown[]): boolean {
+  return router.isActive(...args);
+}
+
+/** `navigate('posts.show', id)`: transitions to a route. */
+export async function navigate(router: Router, ...args: unknown[]): Promise<void> {
+  await router.transitionTo(...args);
 }

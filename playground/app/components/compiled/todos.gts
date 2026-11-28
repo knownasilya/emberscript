@@ -60,7 +60,7 @@ export default class Todos extends Component<TodosSignature> {
       __t.binding(this, "todos", () => this.__todos_q, [...this.todos, { id: `new-${Date.now()}`, title, done: false }])
       await __create(this.store, 'todo', { title, done: false })
       this.__refresh_todos()
-    });
+    }, () => [this.__todos_q]);
 
   toggle = __action(this, "toggle", async (__t: Transaction, todo: Todo) => {
       __t.field(this.store, todo, "done", !todo.done)
@@ -71,7 +71,7 @@ export default class Todos extends Component<TodosSignature> {
       __t.binding(this, "todos", () => this.__todos_q, this.todos.filter((t) => t.id !== todo.id))
       await __destroy(this.store, todo)
       this.__refresh_todos()
-    });
+    }, () => [this.__todos_q]);
 
   __e1 = (e: Event) => { e.preventDefault(); this.add() };
 

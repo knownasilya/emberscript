@@ -38,7 +38,7 @@ export interface CompileResult {
 }
 
 const RESERVED = new Set([
-  'args', 'store', 'constructor', 'isDestroying', 'isDestroyed', 'willDestroy', 'toString',
+  'args', 'store', 'router', 'constructor', 'isDestroying', 'isDestroyed', 'willDestroy', 'toString',
 ]);
 
 const RUNTIME_MODULE = '@emberscript/runtime';
@@ -134,12 +134,12 @@ class ModuleGen {
     return local;
   }
 
-  useType(module: string, name: string): string {
+  useType(module: string, name: string, preferred = name): string {
     let m = this.genTypeImports.get(module);
     if (!m) this.genTypeImports.set(module, (m = new Map()));
     let local = m.get(name);
     if (!local) {
-      local = this.names.pick(name);
+      local = this.names.pick(preferred);
       m.set(name, local);
     }
     return local;
@@ -244,7 +244,10 @@ class ModuleGen {
         header.push(`import ${parts.join(', ')} from '${module}';`);
       }
       for (const [module, names] of this.genTypeImports) {
-        header.push(`import type { ${[...names].map(([k, v]) => (k === v ? k : `${k} as ${v}`)).join(', ')} } from '${module}';`);
+        const def = names.get('default');
+        if (def) header.push(`import type ${def} from '${module}';`);
+        const named = [...names].filter(([k]) => k !== 'default');
+        if (named.length) header.push(`import type { ${named.map(([k, v]) => (k === v ? k : `${k} as ${v}`)).join(', ')} } from '${module}';`);
       }
     } else {
       for (const [module, names] of this.genImports) {
@@ -289,6 +292,7 @@ class ComponentGen {
   helpers: string[] = [];
   counter = 0;
   usesStore = false;
+  usesRouter = false;
   usesChildren = false;
   templateScope = new Set<string>();
   pendingRootsMemo = new Map<string, Set<string>>();
@@ -319,6 +323,7 @@ class ComponentGen {
     const r = walk(src, opts);
     for (const name of r.runtime) this.m.rt(name);
     this.usesStore ||= r.usesStore;
+    this.usesRouter ||= r.usesRouter;
     return r;
   }
 
@@ -617,7 +622,12 @@ class ComponentGen {
     const action = this.m.rt('action');
     const transaction = this.gts ? `__t: ${this.m.useType(RUNTIME_MODULE, 'Transaction')}` : '__t';
     const params = member.params.text.trim() ? `${transaction}, ${member.params.text}` : transaction;
-    this.classMembers.push(`${member.name} = ${action}(this, ${JSON.stringify(member.name)}, async (${params}) => ${w.code});`);
+    // An action that reads loaded data waits for it before its body runs
+    // (a click can come before the data has arrived).
+    const roots = new Set<string>();
+    for (const r of w.reads) for (const root of this.pendingRoots(r.name)) roots.add(root);
+    const waitFor = roots.size ? `, () => [${[...roots].map((r) => `this.__${r}_q`).join(', ')}]` : '';
+    this.classMembers.push(`${member.name} = ${action}(this, ${JSON.stringify(member.name)}, async (${params}) => ${w.code}${waitFor});`);
   }
 
   emitEffect(member: EffectMember) {
@@ -651,6 +661,8 @@ class ComponentGen {
       case 'yield':
         this.usesChildren = true;
         return { tpl: '{{yield}}', pending: new Map(), errors: new Map() };
+      case 'outlet':
+        return { tpl: '{{outlet}}', pending: new Map(), errors: new Map() };
       case 'expr': {
         const v = this.value(node.expr, ctx);
         return { tpl: `{{${v.mustache}}}`, pending: v.pending, errors: v.errors };
@@ -970,6 +982,16 @@ class ComponentGen {
       } else {
         const storeFor = this.m.rt('storeFor');
         members.push(`get store() {\n  return ${storeFor}(this);\n}`);
+      }
+    }
+    if (this.usesRouter) {
+      if (gts) {
+        const service = this.m.use('@ember/service', 'service');
+        const RouterService = this.m.useType('@ember/routing/router-service', 'default', 'RouterService');
+        members.push(`@${service}('router') declare router: ${RouterService};`);
+      } else {
+        const routerFor = this.m.rt('routerFor');
+        members.push(`get router() {\n  return ${routerFor}(this);\n}`);
       }
     }
     members.push(...this.classMembers, ...this.helpers);

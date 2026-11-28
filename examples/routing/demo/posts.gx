@@ -1,0 +1,35 @@
+// /demo/posts: a list that links to each post. urlFor() builds the same URL
+// <LinkTo> does, for when you need it as a value.
+import { query } from '@warp-drive/utilities/json-api'
+import { LinkTo } from '@ember/routing'
+
+type Post = { id: string; title: string }
+
+export default component Posts() {
+  posts: Post[] = await request(query('post', {}))
+
+  <template>
+    <h2>Posts</h2>
+    {#errored}
+      {#loading}
+        <ul class="posts">
+          {#each posts key="id" as |post|}
+            <li>
+              <LinkTo @route="demo.post" @model={post.id}>{post.title}</LinkTo>
+              <code>{urlFor('demo.post', post.id)}</code>
+            </li>
+          {/each}
+        </ul>
+      {else}
+        <p>Loading posts…</p>
+      {/loading}
+    {else as |e|}
+      <p class="error">{e.message}</p>
+    {/errored}
+    <style>
+      .posts { padding-left: 18px; }
+      .posts li { margin: 6px 0; }
+      code { margin-left: 8px; color: #77716a; font-size: 12px; }
+    </style>
+  </template>
+}

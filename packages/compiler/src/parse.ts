@@ -529,6 +529,7 @@ class Parser {
     if (src[j] === '#') return this.block(start, j);
     const inner = src.slice(start + 1, end - 1);
     if (/^\s*yield\s*$/.test(inner)) return { node: { kind: 'yield', span: { start, end } }, end };
+    if (/^\s*outlet\s*$/.test(inner)) return { node: { kind: 'outlet', span: { start, end } }, end };
     if (!stripComments(inner).trim()) return { node: null, end };
     return { node: { kind: 'expr', expr: trimSrc(src, start + 1, end - 1), span: { start, end } }, end };
   }

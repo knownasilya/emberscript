@@ -127,6 +127,7 @@ export default class Playground extends Component {
         </select>
         <div class="spacer"></div>
         <button type="button" {{on "click" this.share}}>{{if this.copied "Link copied" "Share"}}</button>
+        <a href="/demo">Routing demo</a>
         <a href="https://github.com/knownasilya/emberscript#readme" target="_blank" rel="noopener">Docs</a>
       </header>
       <main class="panes">

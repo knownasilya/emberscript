@@ -8,5 +8,10 @@ export default class Router extends EmberRouter {
 
 Router.map(function () {
   this.route('compiled');
+  // Route templates written in EmberScript: examples/routing/*.gx → app/templates/demo*.gts
+  this.route('demo', function () {
+    this.route('posts');
+    this.route('post', { path: '/posts/:post_id' });
+  });
   // Add route declarations here
 });

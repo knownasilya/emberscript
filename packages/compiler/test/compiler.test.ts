@@ -27,7 +27,9 @@ const comp = (body: string, head = '') => {
 };
 
 describe('examples', () => {
-  for (const file of readdirSync(EXAMPLES).filter((f) => f.endsWith('.gx'))) {
+  const files = (readdirSync(EXAMPLES, { recursive: true }) as string[]).filter((f) => f.endsWith('.gx'));
+  it('finds the examples, including the routing ones', () => expect(files).toContain(join('routing', 'demo', 'post.gx')));
+  for (const file of files) {
     const source = readFileSync(join(EXAMPLES, file), 'utf8');
     if (file === 'mistakes.gx') {
       it('mistakes.gx is refused for each marked line', () => {
@@ -348,6 +350,34 @@ describe('optimistic updates', () => {
   for (const [code, body] of refused) {
     it(`refuses ${code}`, () => expect(codes(comp(body, head))).toContain(code));
   }
+});
+
+describe('routing', () => {
+  it('lowers router built-ins and {outlet}', () => {
+    const code = gts(
+      comp(`  here = isActive('posts')\n  action go() {\n    await navigate('posts.show', '1')\n  }\n<nav><a href={urlFor('posts')} class={here ? 'on' : ''}>Posts</a></nav>{outlet}`),
+    );
+    expect(code).toContain("@service('router') declare router: RouterService;");
+    expect(code).toContain("import type RouterService from '@ember/routing/router-service';");
+    expect(code).toContain("__isActive(this.router, 'posts')");
+    expect(code).toContain("__urlFor(this.router, 'posts')");
+    expect(code).toContain("await __navigate(this.router, 'posts.show', '1')");
+    expect(code).toContain('{{outlet}}');
+  });
+
+  it('treats navigate() as I/O', () => {
+    expect(codes(comp(`  x = navigate('posts')\n<p />`))).toContain('IO_IN_DERIVATION');
+  });
+
+  it('makes an action wait for the loaded data it reads', () => {
+    const code = gts(
+      comp(
+        `  posts: T[] = await request(query('post', {}))\n  first = posts[0]\n  action open() {\n    await navigate('post', first.id)\n  }\n<p />`,
+        "import { query } from '@warp-drive/utilities/json-api'\ntype T = { id: string }",
+      ),
+    );
+    expect(code).toContain('}, () => [this.__posts_q]);');
+  });
 });
 
 describe('scoped styles', () => {

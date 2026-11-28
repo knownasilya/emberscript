@@ -334,6 +334,55 @@ component Card(@title: string) {
 
 `<style global>` is emitted as an ordinary, unscoped `<style>`. A scoped `<style>` nested inside an element is refused (`STYLE_PLACEMENT`).
 
+### Routing
+
+Routes stay ordinary Ember: `Router.map`, plus a route class when you need a `model()` hook. A route's template can be a `.gx` component. Compile it to where Ember looks for templates, and it receives the route's model as `@model`:
+
+```bash
+npx gx compile app/templates-gx --out app/templates   # posts/show.gx → app/templates/posts/show.gts
+```
+
+```gx
+import { findRecord } from '@warp-drive/utilities/json-api'
+import { LinkTo } from '@ember/routing'
+
+// app/templates/posts/show.gx — the route's model() returns its params
+export default component PostPage(@model: { post_id: string }) {
+  post: Post = await request(findRecord('post', @model.post_id))   // re-requested when the URL changes
+
+  action edit() {
+    await navigate('posts.edit', post.id)
+  }
+
+  <template>
+    {#errored}
+      {#loading}
+        <h2>{post.title}</h2>
+        <LinkTo @route="posts">All posts</LinkTo>
+        <a href={urlFor('posts.show', post.id)}>Permalink</a>
+        <button {on "click" () => edit()}>Edit</button>
+      {else}
+        <p>Loading…</p>
+      {/loading}
+    {else as |e|}
+      <p>{e.message}</p>
+    {/errored}
+  </template>
+}
+```
+
+| Built-in | Does | Where |
+| --- | --- | --- |
+| `<LinkTo @route=… @model=…>` | Ember's link component; import it from `@ember/routing` | the template |
+| `urlFor(route, ...models)` | the URL for a route (reactive) | anywhere |
+| `isActive(route, ...models)` | whether a route is active (reactive, so it updates as you navigate) | anywhere |
+| `navigate(route, ...models)` | a route transition | actions and handlers (it's I/O) |
+| `{outlet}` | where a parent route's template renders its child | the template |
+
+They compile to the `router` service (`@service('router')`), and their names follow the router helpers in RFC 391. An action that reads loaded data waits for that data before it runs, so `navigate('posts.show', posts[0].id)` in a click handler works even if the click comes first.
+
+[`examples/routing/`](examples/routing) is a small routed blog: a layout with `{outlet}`, a list, and a post page that follows `@model` between posts. The playground runs it at `/demo`.
+
 ### I/O and purity
 
 Imports are I/O unless they are marked `pure`, or come from `@warp-drive/utilities` or another `.gx` file. Calls to I/O, to actions, and to `fetch`, `setTimeout` and the like are allowed only in actions, event handlers and effects, or as the awaited call of `x = await …`. A `fn` is always pure.
@@ -439,7 +488,10 @@ npm install
 npm start -w playground
 ```
 
-Then open the URL Vite prints. The page at `/compiled` renders the examples as compiled ahead of time by `gx compile` (the `.gts` target). It shows that the build-time output works in a real Ember build.
+Then open the URL Vite prints. Two more pages use `.gx` compiled ahead of time by `gx compile` (the `.gts` target), to show that the build-time output works in a real Ember build:
+
+- `/compiled` renders the examples.
+- `/demo` is the [routing example](examples/routing): `.gx` route templates with real URLs, `<LinkTo>`, `urlFor`, `isActive` and `navigate`.
 
 ## Repository layout
 
@@ -456,7 +508,7 @@ Useful commands from the repository root:
 ```bash
 npm run build              # build the compiler and runtime
 npm test                   # compiler tests
-npm run compile-examples   # regenerate playground/app/components/compiled from examples/
+npm run compile-examples   # regenerate the playground's compiled examples and /demo route templates
 npm run check              # typecheck the packages and the playground (Glint)
 ```
 

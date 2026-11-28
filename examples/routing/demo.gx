@@ -1,0 +1,31 @@
+// The layout for every /demo page. Its child routes render into {outlet}.
+// <LinkTo> is Ember's own link component; isActive() is an EmberScript
+// built-in that reads the router, so the text below updates as you navigate.
+import { LinkTo } from '@ember/routing'
+
+export default component Demo() {
+  where = isActive('demo.post') ? 'Reading a post' : isActive('demo.posts') ? 'Browsing posts' : 'Home'
+
+  <template>
+    <div class="blog">
+      <header>
+        <strong>The EmberScript blog</strong>
+        <nav>
+          <LinkTo @route="demo.index">Home</LinkTo>
+          <LinkTo @route="demo.posts">Posts</LinkTo>
+        </nav>
+        <span class="where">{where}</span>
+      </header>
+      <main>
+        {outlet}
+      </main>
+    </div>
+    <style>
+      .blog { max-width: 720px; margin: 0 auto; padding: 24px; font-family: system-ui, sans-serif; }
+      header { display: flex; align-items: baseline; gap: 18px; border-bottom: 1px solid #e6e1da; padding-bottom: 10px; }
+      nav { display: flex; gap: 12px; }
+      .where { margin-left: auto; color: #77716a; font-size: 13px; }
+      main { padding-top: 12px; }
+    </style>
+  </template>
+}

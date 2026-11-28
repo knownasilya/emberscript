@@ -192,6 +192,12 @@ export interface YieldNode {
   span: Span;
 }
 
+/** `{outlet}`: where a route template renders its child route. */
+export interface OutletNode {
+  kind: 'outlet';
+  span: Span;
+}
+
 /** `{#if}` / `{#unless}` with `{else if}` and `{else}` branches. */
 export interface IfNode {
   kind: 'if';
@@ -228,4 +234,4 @@ export interface ErroredNode {
   span: Span;
 }
 
-export type MarkupNode = ElementNode | TextNode | ExprNode | YieldNode | IfNode | EachNode | LoadingNode | ErroredNode;
+export type MarkupNode = ElementNode | TextNode | ExprNode | YieldNode | OutletNode | IfNode | EachNode | LoadingNode | ErroredNode;

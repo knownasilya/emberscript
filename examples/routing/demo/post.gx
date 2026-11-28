@@ -1,0 +1,45 @@
+// /demo/posts/:post_id. The route's model() returns its params, so this
+// template gets @model.post_id. When the URL changes, @model changes, and
+// everything loaded from it is requested again.
+import { findRecord, query } from '@warp-drive/utilities/json-api'
+import { LinkTo } from '@ember/routing'
+
+type Post = { id: string; title: string; body: string; author: string }
+type User = { id: string; name: string }
+
+export default component PostPage(@model: { post_id: string }) {
+  post: Post = await request(findRecord('post', @model.post_id))
+  author: User = await request(findRecord('user', post.author))
+  posts: Post[] = await request(query('post', {}))
+  position = posts.findIndex((p) => p.id === post.id)
+  next = posts[(position + 1) % posts.length] ?? post
+
+  action readNext() {
+    await navigate('demo.post', next.id)
+  }
+
+  <template>
+    {#errored}
+      {#loading}
+        <article>
+          <h2>{post.title}</h2>
+          <p class="byline">by {author.name} · post {position + 1} of {posts.length}</p>
+          <p>{post.body}</p>
+        </article>
+        <footer>
+          <LinkTo @route="demo.posts">← All posts</LinkTo>
+          <button {on "click" () => readNext()}>Next: {next.title} →</button>
+        </footer>
+      {else}
+        <p>Loading post {@model.post_id}…</p>
+      {/loading}
+    {else as |e|}
+      <p class="error">{e.message}</p>
+      <LinkTo @route="demo.posts">Back to the list</LinkTo>
+    {/errored}
+    <style>
+      .byline { color: #77716a; font-size: 13px; }
+      footer { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; }
+    </style>
+  </template>
+}
