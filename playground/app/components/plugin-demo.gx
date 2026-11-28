@@ -1,0 +1,31 @@
+// This file is imported directly as `.gx` (see app/templates/compiled.gts).
+// The EmberScript Vite plugin compiles it on the fly; edit it while
+// `npm start` is running and the page updates.
+import { query } from '@warp-drive/utilities/json-api'
+
+type User = { id: string; name: string }
+
+export default component PluginDemo(@greeting: string) {
+  source clicks := 0
+  users: User[] = await request(query('user', {}))
+
+  <template>
+    <div class="plugin-demo">
+      <p>{@greeting} Clicked {clicks} times.</p>
+      <button {on "click" () => { clicks := clicks + 1 }}>Click</button>
+      {#errored}
+        {#loading}
+          <p class="people">{users.map((u) => u.name).join(', ')}</p>
+        {else}
+          <p>Loading people…</p>
+        {/loading}
+      {else as |e|}
+        <p>{e.message}</p>
+      {/errored}
+    </div>
+    <style>
+      .plugin-demo { border: 1px dashed #e04e39; border-radius: 8px; padding: 10px 14px; }
+      .people { color: #2f7d4f; }
+    </style>
+  </template>
+}

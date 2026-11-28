@@ -78,6 +78,35 @@ npm install -D @emberscript/compiler
 npm install @emberscript/runtime
 ```
 
+### With the Vite plugin
+
+Add the plugin first in your `vite.config.mjs`, before Embroider's plugins:
+
+```js
+import { emberscript } from '@emberscript/compiler/vite';
+
+export default defineConfig({
+  plugins: [
+    emberscript({
+      // optional: .gx files Ember finds by convention (route templates)
+      mirror: [{ from: 'app/templates-gx', to: 'app/templates' }],
+    }),
+    classicEmberSupport(),
+    ember(),
+    babel({ babelHelpers: 'runtime', extensions }),
+  ],
+});
+```
+
+There are two ways to use `.gx` files with the plugin:
+
+- **Import them.** `import Card from './card.gx'` compiles the file in memory to `.gts`, served as `card.gx.gts`, and Embroider's usual `.gts` pipeline (template tag, Babel, ember-scoped-css) does the rest. Checker errors show in Vite's error overlay with a code frame, and editing a `.gx` file reloads the page.
+- **Mirror them.** Ember finds route templates (and resolver-looked-up components) by file name, not by import, so they need to exist as `.gts` files. `mirror` compiles each `.gx` file in `from` to a `.gts` file in `to`, at startup and on every change. A file with errors isn't written, and its problems are printed in the terminal.
+
+For TypeScript, add `"@emberscript/compiler/types"` to `compilerOptions.types`, so that `import X from './x.gx'` type-checks. The component is typed loosely as `ComponentLike<any>` for now.
+
+### With the CLI
+
 Compile `.gx` files to `.gts` next to them, or into another directory:
 
 ```bash
@@ -95,8 +124,6 @@ npx gx check app
 ```
 
 The compiled components import a few helpers from `@emberscript/runtime`, so the app needs that package as a dependency. They also expect a WarpDrive store to be registered as `service:store`. The playground's [`store.ts`](playground/app/services/store.ts) shows a minimal one.
-
-> A Vite plugin that compiles `.gx` on the fly is on the [roadmap](#limitations-and-roadmap). For now `gx compile` runs as a build step, before `vite`.
 
 ### The compiler as a library
 
@@ -340,6 +367,7 @@ Routes stay ordinary Ember: `Router.map`, plus a route class when you need a `mo
 
 ```bash
 npx gx compile app/templates-gx --out app/templates   # posts/show.gx → app/templates/posts/show.gts
+# or let the Vite plugin keep them in sync: emberscript({ mirror: [{ from: 'app/templates-gx', to: 'app/templates' }] })
 ```
 
 ```gx
@@ -488,15 +516,15 @@ npm install
 npm start -w playground
 ```
 
-Then open the URL Vite prints. Two more pages use `.gx` compiled ahead of time by `gx compile` (the `.gts` target), to show that the build-time output works in a real Ember build:
+Then open the URL Vite prints. Two more pages run `.gx` through the real Ember build (the `.gts` target) rather than the in-browser compiler:
 
-- `/compiled` renders the examples.
-- `/demo` is the [routing example](examples/routing): `.gx` route templates with real URLs, `<LinkTo>`, `urlFor`, `isActive` and `navigate`.
+- `/compiled` renders the examples compiled by `gx compile`, plus [`plugin-demo.gx`](playground/app/components/plugin-demo.gx), which is imported directly through the Vite plugin.
+- `/demo` is the [routing example](examples/routing), mirrored into `app/templates` by the plugin: `.gx` route templates with real URLs, `<LinkTo>`, `urlFor`, `isActive` and `navigate`.
 
 ## Repository layout
 
 ```
-packages/compiler   @emberscript/compiler: parser, checker, code generator, `gx` CLI
+packages/compiler   @emberscript/compiler: parser, checker, code generator, `gx` CLI, Vite plugin
 packages/runtime    @emberscript/runtime: request state, boundaries, mutations, effects
 playground          Ember + Vite app: editor, preview, mock API
 examples            .gx examples (also used as compiler tests and in the playground)
@@ -516,7 +544,8 @@ npm run check              # typecheck the packages and the playground (Glint)
 
 Limitations:
 
-- **No Vite plugin yet:** compile with `gx compile` before building.
+- **No source maps yet:** errors at run time point into the generated `.gts`, not the `.gx` line.
+- **Full reloads on edit:** editing a `.gx` file reloads the page; there's no hot module replacement for components.
 - **Regular expression literals** are not recognised by the scanner that finds where embedded code ends. A regex containing an unbalanced bracket or quote will confuse it, so use `new RegExp(…)` in those cases.
 - **Loop variables are typed `any`** in generated helpers.
 - **Whole-value writes only:** sources are replaced, not deep-tracked, so you write the whole value.
@@ -524,7 +553,8 @@ Limitations:
 
 Roadmap:
 
-- A Vite plugin (`.gx` → `.gts` → Embroider) with source maps.
+- Source maps from `.gx` to `.gts`, so the plugin can map run-time errors and breakpoints back to the `.gx` source.
+- Precise types for imported `.gx` components (a `.d.ts` generated per file instead of `ComponentLike<any>`).
 - Editor support: a language server built from the compiler's diagnostics, and a syntax grammar.
 - `affects x` on an action, to refresh related queries after a mutation without an explicit `refresh(x)`.
 - Named blocks and contextual components.

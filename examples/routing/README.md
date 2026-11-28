@@ -17,4 +17,7 @@ The routes themselves are ordinary Ember: `Router.map` in
 A route template is a component: it gets the route's model as `@model`, and loads
 its own data with `await request(…)`.
 
-The playground runs this at `/demo`.
+The playground runs this at `/demo`. Its Vite config mirrors these files into
+`app/templates` with the EmberScript plugin
+(`emberscript({ mirror: [{ from: '../examples/routing', to: 'app/templates' }] })`),
+so editing a `.gx` file here updates the running app.

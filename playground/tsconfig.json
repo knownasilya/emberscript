@@ -13,7 +13,8 @@
       "@embroider/core/virtual",
       "vite/client",
       "@glint/ember-tsc/types",
-      "ember-scoped-css/types"
+      "ember-scoped-css/types",
+      "@emberscript/compiler/types"
     ]
   }
 }
