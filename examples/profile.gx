@@ -12,28 +12,34 @@ export default component Profile() {
   posts: Post[] = await request(query('post', { author: user.id }))
   postCount = posts.length
 
-  <main class="profile">
-    <nav class="tabs">
-      {for id in ['1', '2', '3', '4'] {
-        <button class={id === userId ? 'active' : ''} onClick={() => { userId := id }}>User {id}</button>
-      }}
-    </nav>
-    {errored fallback(e) {
-      <p class="error">{e.message}</p>
-      <button onClick={() => refresh(user)}>Try again</button>
-    } {
-      {loading fallback { <p class="muted">Loading user {userId}…</p> } {
-        <h2>{user.name}</h2>
-        <p class="muted">{user.email} · {user.role}</p>
-        <h3>Posts ({postCount})</h3>
-        {for post in posts key post.id {
-          <article>
-            <h4>{post.title}</h4>
-            <p>{post.body}</p>
-          </article>
-        }}
-        <button onClick={() => refresh(posts)}>Reload posts</button>
-      }}
-    }}
-  </main>
+  <template>
+    <main class="profile">
+      <nav class="tabs">
+        {#each ['1', '2', '3', '4'] as |id|}
+          <button class={id === userId ? 'active' : ''} {on "click" () => { userId := id }}>User {id}</button>
+        {/each}
+      </nav>
+      {#errored}
+        {#loading}
+          <h2>{user.name}</h2>
+          <p class="muted">{user.email} · {user.role}</p>
+          <h3>Posts ({postCount})</h3>
+          {#each posts key="id" as |post|}
+            <article>
+              <h4>{post.title}</h4>
+              <p>{post.body}</p>
+            </article>
+          {else}
+            <p class="muted">No posts yet.</p>
+          {/each}
+          <button {on "click" () => refresh(posts)}>Reload posts</button>
+        {else}
+          <p class="muted">Loading user {userId}…</p>
+        {/loading}
+      {else as |e|}
+        <p class="error">{e.message}</p>
+        <button {on "click" () => refresh(user)}>Try again</button>
+      {/errored}
+    </main>
+  </template>
 }

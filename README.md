@@ -9,20 +9,24 @@ import { findRecord } from '@warp-drive/utilities/json-api'
 
 type User = { id: string; name: string }
 
-export default component Profile(props: { id: string }) {
-  source editing := false                          // state you write
-  user: User = await request(findRecord('user', props.id))   // data you load
+export default component Profile(@id: string) {
+  source editing := false                                    // state you write
+  user: User = await request(findRecord('user', @id))        // data you load
   initials = user.name.split(' ').map((w) => w[0]).join('')  // always true
 
-  <section>
-    {errored fallback(e) { <p>Couldn't load: {e.message}</p> } {
-      {loading fallback { <p>Loading…</p> } {
+  <template>
+    {#errored}
+      {#loading}
         <h2>{initials} · {user.name}</h2>
-        <button onClick={() => { editing := !editing }}>Edit</button>
-        <button onClick={() => refresh(user)}>Reload</button>
-      }}
-    }}
-  </section>
+        <button {on "click" () => { editing := !editing }}>Edit</button>
+        <button {on "click" () => refresh(user)}>Reload</button>
+      {else}
+        <p>Loading…</p>
+      {/loading}
+    {else as |e|}
+      <p>Couldn't load: {e.message}</p>
+    {/errored}
+  </template>
 }
 ```
 
@@ -32,8 +36,8 @@ Mistakes are refused at compile time. This is `gx check` on [`examples/mistakes.
 examples/mistakes.gx:9:3: error CYCLE `a` depends on itself: a → b → a
 examples/mistakes.gx:14:30: error WRITE_TO_NON_SOURCE `double` is an equation: only sources are written
 examples/mistakes.gx:16:30: error ASSIGNMENT_OPERATOR `+=` can't write `count`: write sources with `:=`, e.g. `count := …`
-examples/mistakes.gx:18:15: error ASYNC_OUTSIDE_LOADING_BOUNDARY `user` is loading on first render: wrap this part of the view in `{loading fallback { … } { … }}`
-examples/mistakes.gx:18:15: error UNHANDLED_FAILURE `user` can fail: wrap this part of the view in `{errored fallback(e) { … } { … }}`, or add `catch (e) => …` to the `await`
+examples/mistakes.gx:18:15: error ASYNC_OUTSIDE_LOADING_BOUNDARY `user` is loading on first render: wrap this part of the view in `{#loading} … {else} … {/loading}`
+examples/mistakes.gx:18:15: error UNHANDLED_FAILURE `user` can fail: wrap this part of the view in `{#errored} … {else as |e|} … {/errored}`, or add `catch (e) => …` to the `await`
 ```
 
 > **Status:** experimental (0.1). The language and its output may change.
@@ -119,23 +123,26 @@ A `.gx` file is a module. At the top level it can contain:
 | Types | `type Todo = { id: string; title: string }` · `interface …` |
 | Pure functions | `fn area(w: number, h: number): number => w * h` |
 | Constants | `const LIMIT = 10` |
-| Components | `export default component App(props: { … }) { … }` |
+| Components | `export default component Card(@title: string) { … <template>…</template> }` |
 
 Expressions are TypeScript, but they can't use `this`, classes or assignment operators.
 
 ### Components
 
 ```gx
-export default component TodoItem(props: { todo: Todo; onToggle: (t: Todo) => void }) {
+export default component TodoItem(@todo: Todo, @onToggle: (t: Todo) => void, @compact?: boolean) {
   // members: sources, equations, awaits, actions, effects
-  // then the view: markup, which comes last
+  <template>
+    …the view, which comes last
+  </template>
 }
 ```
 
-A component takes one parameter, its props. The parameter is usually called `props`, but any name works. Props are read-only.
+A component declares its arguments with `@`, as in Glimmer. The declarations become the signature's `Args`, so `@compact?: boolean` is optional. Arguments are read-only:
 
-- `props.name` compiles to `@name` in the template and `this.args.name` in code.
-- `{props.children}` renders the content passed between the component's tags, and compiles to `{{yield}}`.
+- `@todo` means the same in code and in the template. In code it compiles to `this.args.todo`.
+- Writing an argument is an error (`WRITE_TO_ARG`). To change a parent's state, the parent passes a callback.
+- `{yield}` renders the block passed between the component's tags.
 
 ### Sources: `source name := value`
 
@@ -147,7 +154,7 @@ source draft: string := ''
 A source is state you write. It compiles to a `@tracked` field. You write it with `:=`, and only inside actions, event handlers and effects:
 
 ```gx
-<button onClick={() => { count := count + 1 }}>+</button>
+<button {on "click" () => { count := count + 1 }}>+</button>
 ```
 
 You write a source by giving it a whole new value, for example `items := [...items, item]` or `form := { ...form, name }`. Writing part of a source (`items[0] := …`) is refused, because only the source itself is tracked.
@@ -164,9 +171,9 @@ An equation is always true. It compiles to a `@cached` getter that recomputes wh
 ### Loading data: `name = await …`
 
 ```gx
-user: User = await request(findRecord('user', props.id))
+user: User = await request(findRecord('user', @id))
 posts: Post[] = await request(query('post', { author: user.id }))
-stats = await loadStats(props.id)           // any promise-returning function
+stats = await loadStats(@id)           // any promise-returning function
 avatar = await request(findRecord('image', user.avatarId)) catch (e) => null
 ```
 
@@ -181,15 +188,19 @@ avatar = await request(findRecord('image', user.avatarId)) catch (e) => null
 A value from `await` is pending at first and may fail. Every place in the view that reads it, including through an equation, must be inside a `loading` boundary. It must also be inside an `errored` boundary, unless the `await` has a `catch`.
 
 ```gx
-{errored fallback(e) {
-  <p class="error">{e.message}</p>
-  <button onClick={() => refresh(user)}>Retry</button>
-} {
-  {loading fallback { <p>Loading…</p> } {
+{#errored}
+  {#loading}
     <h2>{user.name}</h2>
-  }}
-}}
+  {else}
+    <p>Loading…</p>
+  {/loading}
+{else as |e|}
+  <p class="error">{e.message}</p>
+  <button {on "click" () => refresh(user)}>Retry</button>
+{/errored}
 ```
+
+The block renders its content when the data is ready. `{else}` is the fallback: shown while loading for `{#loading}`, and on failure for `{#errored}` (with the error as `|e|`, or `error` if you don't name it).
 
 A boundary covers only the values read inside it. Nest boundaries to handle parts of the page independently.
 
@@ -205,7 +216,7 @@ action add() {
 }
 ```
 
-An action may write sources, await, and call I/O. It compiles to an async function field wrapped by the runtime's `action()`, which runs it as a transaction (see [optimistic updates](#optimistic-updates-guess)) and tracks its state. Arrow functions in the view (`onClick={() => …}`) can also write and do I/O, but can't `guess`.
+An action may write sources, await, and call I/O. It compiles to an async function field wrapped by the runtime's `action()`, which runs it as a transaction (see [optimistic updates](#optimistic-updates-guess)) and tracks its state. Arrow functions in the view (`{on "click" () => …}`) can also write and do I/O, but can't `guess`.
 
 Mutations through the store:
 
@@ -249,7 +260,7 @@ Two built-ins expose an action's state to the view and to equations:
 
 ```gx
 <button disabled={pending(add)}>{pending(add) ? 'Adding…' : 'Add'}</button>
-{if failure(toggle) { <p class="error">Couldn't save: {failure(toggle)?.message}</p> }}
+{#if failure(toggle)}<p class="error">Couldn't save: {failure(toggle)?.message}</p>{/if}
 ```
 
 `pending(a)` is true while `a` is running. `failure(a)` is the error from `a`'s last run, or `null`, and resets when `a` runs again. A failed action is also logged, and the promise it returns rejects, so an action that awaits it can catch the failure.
@@ -268,42 +279,53 @@ An effect runs after rendering: once on first render, then whenever one of the l
 
 ### The view
 
-The view is JSX-like markup. Expressions go in single braces:
+The view is a Glimmer template inside `<template>…</template>`, written with single braces, and the expressions in it are JavaScript:
 
 ```gx
-<input value={draft} onInput={(e: Event) => { draft := (e.target as HTMLInputElement).value }} />
-<li class={todo.done ? 'done' : ''}>{todo.title}</li>
-<TodoItem todo={todo} onToggle={toggle} />
+<template>
+  <input value={draft} {on "input" (e: Event) => { draft := (e.target as HTMLInputElement).value }} />
+  {#each visible key="id" as |todo|}
+    <li class="todo {todo.done ? 'done' : ''}">{todo.title}</li>
+  {else}
+    <li>Nothing to do.</li>
+  {/each}
+  <TodoItem @todo={todo} @onToggle={toggle} class="compact" />
+</template>
 ```
 
-| Markup | Compiles to |
+| `.gx` | Compiles to |
 | --- | --- |
 | `{expr}` | `{{this.x}}`, `{{@x}}`, or a generated helper |
-| `onClick={fn}` on an element | `{{on "click" …}}` |
-| `name={v}` on a component | `@name={{…}}`. `class`, `id`, `style`, `role`, `aria-*` and `data-*` stay HTML attributes |
-| `...attributes` | `...attributes` |
-| `{if a { … } else if b { … } else { … }}` | `{{#if}}` (with JavaScript truthiness) |
-| `{for item, index in list key item.id { … }}` | `{{#each list key="id" as \|item index\|}}` |
-| `{loading fallback { … } { … }}` | `{{#if pending}} … {{else}} … {{/if}}` |
-| `{errored fallback(e) { … } { … }}` | `{{#if error}}{{#let error as \|e\|}} … {{/let}}{{else}} … {{/if}}` |
-| `{props.children}` | `{{yield}}` |
-| `{/* comment */}` | (removed) |
+| `{on "click" handler}` in a tag | `{{on "click" …}}` |
+| `class="a {expr} b"` | `class="a {{…}} b"` |
+| `<Child @name={v} @title="x" class="y">` | the same: `@`-attributes are arguments, the rest are HTML attributes for `...attributes` |
+| `...attributes` | `...attributes` (and sets the signature's `Element`) |
+| `{#if a} … {else if b} … {else} … {/if}` | `{{#if}}`, with JavaScript truthiness (`[]` is truthy) |
+| `{#unless a} … {/unless}` | `{{#if}}` on `!a` |
+| `{#each list key="id" as \|item index\|} … {else} … {/each}` | `{{#each}}` |
+| `{#loading} … {else} … {/loading}` | `{{#if pending}} fallback {{else}} … {{/if}}` |
+| `{#errored} … {else as \|e\|} … {/errored}` | `{{#if error}}{{#let error as \|e\|}} fallback {{/let}}{{else}} … {{/if}}` |
+| `{yield}` | `{{yield}}` |
+| `{!-- comment --}` | (removed) |
+| `\{` | a literal `{` |
 | `<style>` | a scoped stylesheet (see below) |
 
-Whitespace follows HTML: a run of whitespace that contains a newline collapses to one space, and whitespace-only lines between tags are dropped.
+Whitespace and layout are kept as written, so the generated `<template>` reads like the source.
 
 ### Styles
 
-A `<style>` at the top level of a component's view is scoped to that component:
+A `<style>` at the top level of a component's `<template>` is scoped to that component:
 
 ```gx
-component Card(props: { title: string }) {
-  <div class="card"><h3>{props.title}</h3>{props.children}</div>
-  <style>
-    .card { border: 1px solid #ddd; border-radius: 8px; }
-    h3 { margin-top: 0; }               /* only this component's h3 */
-    .card :global(.markdown) a { … }    /* :global() opts out of scoping */
-  </style>
+component Card(@title: string) {
+  <template>
+    <div class="card"><h3>{@title}</h3>{yield}</div>
+    <style>
+      .card { border: 1px solid #ddd; border-radius: 8px; }
+      h3 { margin-top: 0; }               /* only this component's h3 */
+      .card :global(.markdown) a { … }    /* :global() opts out of scoping */
+    </style>
+  </template>
 }
 ```
 
@@ -321,7 +343,7 @@ Imports are I/O unless they are marked `pure`, or come from `@warp-drive/utiliti
 | Code | Meaning |
 | --- | --- |
 | `WRITE_TO_NON_SOURCE` | Writing an equation, loaded data, an action, an import or a block variable |
-| `WRITE_TO_PROP` | Writing to props |
+| `WRITE_TO_ARG` | Writing to an `@argument` |
 | `WRITE_OUTSIDE_ACTION` | A `:=` write outside an action, handler or effect |
 | `MEMBER_WRITE` | Writing part of a source (`a.b := …`) instead of the whole source |
 | `ASSIGNMENT_OPERATOR` | `=`, `+=` or `++` on anything but a local variable |
@@ -330,13 +352,14 @@ Imports are I/O unless they are marked `pure`, or come from `@warp-drive/utiliti
 | `ASYNC_OUTSIDE_LOADING_BOUNDARY` | A read of pending data that no `loading` boundary covers |
 | `UNHANDLED_FAILURE` | A read of data that can fail, with no `errored` boundary and no `catch` |
 | `CYCLE` | Equations that depend on themselves |
-| `UNKNOWN_NAME`, `UNKNOWN_COMPONENT` | A name or tag that isn't defined or imported |
+| `UNKNOWN_NAME`, `UNKNOWN_ARG`, `UNKNOWN_COMPONENT` | A name, `@argument` or tag that isn't defined, declared or imported |
+| `EVENT_ATTRIBUTE`, `ARG_ON_ELEMENT`, `MODIFIER_ON_COMPONENT` | JSX habits: `onClick=` instead of `{on "click" …}`, or arguments and modifiers in the wrong place |
 | `REFRESH_TARGET` | `refresh(x)` where `x` isn't bound with `await` |
 | `GUESS_OUTSIDE_ACTION`, `GUESS_TARGET`, `GUESS_SYNTAX` | `guess` outside an action body, or on something that isn't a source, loaded data or a record field |
 | `ACTION_STATE_TARGET` | `pending(x)` or `failure(x)` where `x` isn't an action |
 | `STYLE_PLACEMENT` | A scoped `<style>` that isn't at the top level of the view |
 | `RESERVED_NAME`, `DUPLICATE_NAME` | Names the generated class needs (`args`, `store`, `__*`), or the same name defined twice |
-| `THIS`, `CHILDREN_OUTSIDE_VIEW`, `TYPE_AS_VALUE`, `KEY_SYNTAX`, `SYNTAX`, … | Smaller structural errors |
+| `THIS`, `TYPE_AS_VALUE`, `MISMATCHED_BLOCK`, `UNKNOWN_BLOCK`, `EACH_SYNTAX`, `SYNTAX`, … | Smaller structural errors |
 
 Type errors are left to TypeScript. The `.gts` output keeps your type annotations, so Glint (`ember-tsc`) checks it like any other component.
 
@@ -353,7 +376,7 @@ Type errors are left to TypeScript. The `.gts` output keeps your type annotation
 | `pending(f)` / `failure(f)` | tracked action state from `@emberscript/runtime` |
 | `<style>` | `<style scoped>` (ember-scoped-css) |
 | `x := v` | `this.x = v` |
-| `props.a` | `this.args.a` / `@a` |
+| `@a` | `this.args.a` in code, `@a` in the template |
 | `loading` / `errored` | `{{#if}}` over getters combining the request states read inside the boundary |
 | complex template expressions | Generated getters (`__e1`), or helpers taking the block's locals (`(this.__e2 todo)`) |
 
@@ -388,9 +411,18 @@ export default class Counter extends Component<CounterSignature> {
   }
 
   <template>
-    <div class="counter"><button {{on "click" this.__e1}}>-</button><output>{{this.count}}</output>…</div>
+    <div class="counter">
+      <button {{on "click" this.__e1}}>-</button>
+      <output>{{this.count}}</output>
+      <button {{on "click" this.__e2}}>+</button>
+      <p>Double is {{this.double}}, and {{this.count}} is {{this.parity}}.</p>
+      {{#if this.__e3}}
+        <p class="warning">That's a lot of clicking.</p>
+      {{/if}}
+    </div>
   </template>
 }
+
 ```
 
 See [docs/design.md](docs/design.md) for the mapping in more detail, including how async values chain.

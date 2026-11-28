@@ -1,7 +1,9 @@
 import { parse as babelParse } from '@babel/parser';
 import type {
   ActionMember,
+  ArgDecl,
   Attr,
+  Modifier,
   AwaitMember,
   ComponentItem,
   ConstItem,
@@ -234,19 +236,27 @@ class Parser {
     const { name, end: nameEnd } = this.ident(i, 'a component name');
     if (!/^[A-Z]/.test(name)) this.fail('COMPONENT_NAME', `component names start with a capital letter: \`${name}\``, nameStart, nameEnd);
     i = skipTrivia(src, nameEnd);
-    let propsName: string | null = null;
-    let propsType: string | null = null;
+    const args: ArgDecl[] = [];
     if (src[i] === '(') {
       const pEnd = skipBalanced(src, i);
-      const inner = src.slice(i + 1, pEnd - 1);
-      if (inner.trim()) {
-        const colon = findAtDepth0(inner, 0, (k) => inner[k] === ':');
-        const nameText = (colon === -1 ? inner : inner.slice(0, colon)).trim();
-        if (!/^[A-Za-z_$][\w$]*$/.test(nameText)) {
-          this.fail('PROPS', 'components take a single parameter: `component Name(props: { … })`', i + 1, pEnd - 1);
+      let k = i + 1;
+      while (k < pEnd - 1) {
+        let comma = findAtDepth0(src, k, (j) => src[j] === ',', pEnd - 1);
+        if (comma === -1) comma = pEnd - 1;
+        const part = trimSrc(src, k, comma);
+        if (part.text) {
+          const m = /^@([A-Za-z_$][\w$]*)\s*(\?)?\s*(?::([\s\S]*))?$/.exec(part.text);
+          if (!m) {
+            this.fail(
+              'ARGS',
+              'components declare their arguments with `@`: `component Card(@title: string, @count?: number)`',
+              part.start,
+              part.start + part.text.length,
+            );
+          }
+          args.push({ name: m[1], optional: !!m[2], type: m[3]?.trim() || null, span: { start: part.start, end: part.start + part.text.length } });
         }
-        propsName = nameText;
-        propsType = colon === -1 ? null : inner.slice(colon + 1).trim() || null;
+        k = comma + 1;
       }
       i = skipTrivia(src, pEnd);
     }
@@ -257,8 +267,7 @@ class Parser {
       name,
       exported,
       isDefault,
-      propsName,
-      propsType,
+      args,
       members,
       view,
       span: { start, end: end + 1 },
@@ -269,7 +278,7 @@ class Parser {
   private isMemberStart = (j: number): boolean => {
     const src = this.src;
     const ch = src[j];
-    if (ch === '}' || ch === '<') return true;
+    if (ch === '}' || src.startsWith('<template', j)) return true;
     for (const w of ['source', 'action', 'effect']) if (wordAt(src, j, w)) return true;
     const name = readIdent(src, j);
     if (!name) return false;
@@ -293,20 +302,25 @@ class Parser {
         continue;
       }
       if (ch === '<') {
-        if (sawView) this.fail('MULTIPLE_VIEWS', 'a component has one view', i);
+        if (!/^<template\s*>/.test(src.slice(i, i + 20))) {
+          this.fail('VIEW_SYNTAX', 'the view is written inside `<template>…</template>`', i, i + 1);
+        }
+        if (sawView) this.fail('MULTIPLE_VIEWS', 'a component has one `<template>`', i);
         sawView = true;
-        const r = this.nodes(i, null);
+        const open = src.indexOf('>', i) + 1;
+        const r = this.nodes(open, 'template');
         view = r.nodes;
-        i = r.end;
+        i = skipTrivia(src, r.end + 2 + 'template'.length);
+        i = this.expect(i, '>', 'to close `</template`');
         continue;
       }
-      if (sawView) this.fail('MEMBER_AFTER_VIEW', 'the view comes last in a component body', i);
+      if (sawView) this.fail('MEMBER_AFTER_VIEW', 'the `<template>` comes last in a component body', i);
       let m: Member;
       if (wordAt(src, i, 'source')) m = this.source(i);
       else if (wordAt(src, i, 'action')) m = this.action(i);
       else if (wordAt(src, i, 'effect')) m = this.effect(i);
       else if (readIdent(src, i)) m = this.equation(i);
-      else this.fail('UNEXPECTED', 'expected `source`, `action`, `effect`, an equation (`name = …`) or the view (`<…>`)', i);
+      else this.fail('UNEXPECTED', 'expected `source`, `action`, `effect`, an equation (`name = …`) or the `<template>`', i);
       members.push(m);
       i = m.span.end;
     }
@@ -438,19 +452,19 @@ class Parser {
   }
 
   // ---------------------------------------------------------------------------
-  // Markup
+  // Markup (Glimmer-style, with single braces and JavaScript expressions)
 
   /**
-   * Parses markup nodes from `i`. With `closeTag`, stops at `</closeTag`;
-   * otherwise stops at a `}` (the end of the component body or of a block).
-   * Returns the index of the stopping character.
+   * Parses markup from `i`. With `closeTag`, stops at `</closeTag`. With
+   * `inBlock`, stops at a block control tag (`{else …}` or `{/…}`). Returns
+   * the index of the stopping character.
    */
-  private nodes(i: number, closeTag: string | null): { nodes: MarkupNode[]; end: number } {
+  private nodes(i: number, closeTag: string | null, inBlock = false): { nodes: MarkupNode[]; end: number } {
     const src = this.src;
     const nodes: MarkupNode[] = [];
     for (;;) {
       if (i >= src.length) {
-        this.fail('EXPECTED', closeTag ? `expected \`</${closeTag}>\`` : 'expected `}`', i);
+        this.fail('EXPECTED', closeTag ? `expected \`</${closeTag}>\`` : 'expected a closing `{/…}`', i);
       }
       const ch = src[i];
       if (ch === '<') {
@@ -470,19 +484,172 @@ class Parser {
         continue;
       }
       if (ch === '{') {
-        const node = this.braced(i);
-        if (node) nodes.push(node);
-        i = node ? node.span.end : skipBalanced(src, i);
+        if (this.isControl(i)) {
+          if (inBlock && !closeTag) return { nodes, end: i };
+          const what = closeTag ? `before \`</${closeTag}>\`` : 'outside a block';
+          this.fail('UNEXPECTED_BLOCK_TAG', `unexpected \`${src.slice(i, skipBalanced(src, i))}\` ${what}`, i, skipBalanced(src, i));
+        }
+        const node = this.mustache(i);
+        if (node.node) nodes.push(node.node);
+        i = node.end;
         continue;
       }
-      if (ch === '}') {
-        if (closeTag) this.fail('EXPECTED', `expected \`</${closeTag}>\` before \`}\``, i);
-        return { nodes, end: i };
-      }
       let j = i;
-      while (j < src.length && src[j] !== '<' && src[j] !== '{' && src[j] !== '}') j++;
-      nodes.push({ kind: 'text', text: src.slice(i, j), span: { start: i, end: j } });
+      let text = '';
+      while (j < src.length && src[j] !== '<' && src[j] !== '{') {
+        if (src[j] === '\\' && src[j + 1] === '{') {
+          text += '{';
+          j += 2;
+          continue;
+        }
+        text += src[j++];
+      }
+      nodes.push({ kind: 'text', text, span: { start: i, end: j } });
       i = j;
+    }
+  }
+
+  /** True if a `{else …}` or `{/…}` tag starts at `i`. */
+  private isControl(i: number): boolean {
+    const j = skipTrivia(this.src, i + 1);
+    return this.src[j] === '/' || wordAt(this.src, j, 'else');
+  }
+
+  /** Parses `{…}` in content: a comment, `{yield}`, a block, or an expression. */
+  private mustache(start: number): { node: MarkupNode | null; end: number } {
+    const src = this.src;
+    if (src.startsWith('{!--', start)) {
+      const end = src.indexOf('--}', start);
+      if (end === -1) this.fail('UNTERMINATED_COMMENT', 'unterminated `{!-- … --}` comment', start);
+      return { node: null, end: end + 3 };
+    }
+    const end = skipBalanced(src, start);
+    if (src[start + 1] === '!') return { node: null, end };
+    const j = skipTrivia(src, start + 1);
+    if (src[j] === '#') return this.block(start, j);
+    const inner = src.slice(start + 1, end - 1);
+    if (/^\s*yield\s*$/.test(inner)) return { node: { kind: 'yield', span: { start, end } }, end };
+    if (!stripComments(inner).trim()) return { node: null, end };
+    return { node: { kind: 'expr', expr: trimSrc(src, start + 1, end - 1), span: { start, end } }, end };
+  }
+
+  /** Reads a control tag at `i`: `{else}`, `{else if cond}`, `{else as |e|}` or `{/name}`. */
+  private control(i: number):
+    | { kind: 'close'; name: string; end: number }
+    | { kind: 'else'; cond: Src | null; param: string | null; end: number } {
+    const src = this.src;
+    const end = skipBalanced(src, i);
+    let j = skipTrivia(src, i + 1);
+    if (src[j] === '/') {
+      const name = src.slice(j + 1, end - 1).trim();
+      return { kind: 'close', name, end };
+    }
+    j = skipTrivia(src, j + 4);
+    if (wordAt(src, j, 'if')) {
+      const cond = trimSrc(src, j + 2, end - 1);
+      if (!cond.text) this.fail('EMPTY_EXPRESSION', 'expected a condition after `else if`', j);
+      return { kind: 'else', cond, param: null, end };
+    }
+    const rest = src.slice(j, end - 1).trim();
+    if (!rest) return { kind: 'else', cond: null, param: null, end };
+    const m = /^as\s*\|\s*([A-Za-z_$][\w$]*)\s*\|$/.exec(rest);
+    if (!m) this.fail('BLOCK_SYNTAX', 'expected `{else}`, `{else if …}` or `{else as |e|}`', i, end);
+    return { kind: 'else', cond: null, param: m[1], end };
+  }
+
+  /** Parses a section of a block and the control tag that ends it. */
+  private section(i: number) {
+    const r = this.nodes(i, null, true);
+    return { nodes: r.nodes, ctl: this.control(r.end) };
+  }
+
+  private expectClose(ctl: { kind: string; name?: string; end: number }, kw: string, at: number): number {
+    if (ctl.kind !== 'close') this.fail('BLOCK_SYNTAX', `expected \`{/${kw}}\``, at);
+    if (ctl.name !== kw) this.fail('MISMATCHED_BLOCK', `\`{#${kw}}\` is closed by \`{/${ctl.name}}\``, at);
+    return ctl.end;
+  }
+
+  private block(start: number, hash: number): { node: MarkupNode; end: number } {
+    const src = this.src;
+    const kw = readIdent(src, hash + 1);
+    const headerEnd = skipBalanced(src, start);
+    const header = trimSrc(src, hash + 1 + kw.length, headerEnd - 1);
+    switch (kw) {
+      case 'if':
+      case 'unless': {
+        if (!header.text) this.fail('EMPTY_EXPRESSION', `expected a condition after \`{#${kw}\``, hash);
+        const branches: { cond: Src | null; negate: boolean; body: MarkupNode[] }[] = [];
+        let cond: Src | null = header;
+        let negate = kw === 'unless';
+        let s = this.section(headerEnd);
+        for (;;) {
+          branches.push({ cond, negate, body: s.nodes });
+          const ctl = s.ctl;
+          if (ctl.kind === 'close') {
+            const end = this.expectClose(ctl, kw, ctl.end - 1);
+            return { node: { kind: 'if', branches, span: { start, end } }, end };
+          }
+          if (cond === null) this.fail('BLOCK_SYNTAX', `expected \`{/${kw}}\` after \`{else}\``, ctl.end);
+          if (ctl.param) this.fail('BLOCK_SYNTAX', '`{else as |…|}` belongs to `{#errored}`', ctl.end);
+          cond = ctl.cond;
+          negate = false;
+          s = this.section(ctl.end);
+        }
+      }
+      case 'each': {
+        let text = header.text;
+        const as = /\s+as\s*\|\s*([A-Za-z_$][\w$]*)\s*(?:,?\s*([A-Za-z_$][\w$]*))?\s*\|\s*$/.exec(text);
+        if (!as) this.fail('EACH_SYNTAX', 'write `{#each list as |item|}` (optionally `key="id"` and an index: `as |item i|`)', start, headerEnd);
+        text = text.slice(0, as.index);
+        let key: string | null = null;
+        const k = /\s+key\s*=\s*(["'])([^"']*)\1\s*$/.exec(text);
+        if (k) {
+          key = k[2];
+          text = text.slice(0, k.index);
+        }
+        const list = { text: text.trim(), start: header.start };
+        if (!list.text) this.fail('EMPTY_EXPRESSION', 'expected a list after `{#each`', hash);
+        const body = this.section(headerEnd);
+        let inverse: MarkupNode[] | null = null;
+        let ctl = body.ctl;
+        if (ctl.kind === 'else') {
+          if (ctl.cond || ctl.param) this.fail('BLOCK_SYNTAX', '`{#each}` takes a plain `{else}`', ctl.end);
+          const inv = this.section(ctl.end);
+          inverse = inv.nodes;
+          ctl = inv.ctl;
+        }
+        const end = this.expectClose(ctl, 'each', ctl.end - 1);
+        return {
+          node: { kind: 'each', item: as[1], index: as[2] ?? null, list, key, body: body.nodes, inverse, span: { start, end } },
+          end,
+        };
+      }
+      case 'loading':
+      case 'errored': {
+        if (header.text) this.fail('BLOCK_SYNTAX', `\`{#${kw}}\` takes no arguments`, header.start, header.start + header.text.length);
+        const body = this.section(headerEnd);
+        let fallback: MarkupNode[] = [];
+        let param = 'error';
+        let ctl = body.ctl;
+        if (ctl.kind === 'else') {
+          if (ctl.cond) this.fail('BLOCK_SYNTAX', `\`{#${kw}}\` takes \`{else}\`, not \`{else if}\``, ctl.end);
+          if (ctl.param) {
+            if (kw === 'loading') this.fail('BLOCK_SYNTAX', '`{#loading}` takes a plain `{else}`', ctl.end);
+            param = ctl.param;
+          }
+          const fb = this.section(ctl.end);
+          fallback = fb.nodes;
+          ctl = fb.ctl;
+        }
+        const end = this.expectClose(ctl, kw, ctl.end - 1);
+        const node: MarkupNode =
+          kw === 'loading'
+            ? { kind: 'loading', body: body.nodes, fallback, span: { start, end } }
+            : { kind: 'errored', param, body: body.nodes, fallback, span: { start, end } };
+        return { node, end };
+      }
+      default:
+        this.fail('UNKNOWN_BLOCK', `unknown block \`{#${kw}}\`: blocks are #if, #unless, #each, #loading and #errored`, hash, hash + 1 + kw.length);
     }
   }
 
@@ -494,6 +661,7 @@ class Parser {
     const tag = m[0];
     i += tag.length;
     const attrs: Attr[] = [];
+    const modifiers: Modifier[] = [];
     let selfClosing = false;
     for (;;) {
       i = skipTrivia(src, i);
@@ -508,6 +676,19 @@ class Parser {
       }
       if (i >= src.length) this.fail('EXPECTED', `expected \`>\` to close \`<${tag}\``, start);
       const aStart = i;
+      if (src[i] === '{') {
+        const end = skipBalanced(src, i);
+        const inner = src.slice(i + 1, end - 1);
+        const mm = /^\s*on\s+(["'])([\w:-]+)\1\s+/.exec(inner);
+        if (!mm) {
+          this.fail('MODIFIER_SYNTAX', 'in a tag, `{…}` is a modifier: `{on "click" handler}`', i, end);
+        }
+        const handler = trimSrc(src, i + 1 + mm[0].length, end - 1);
+        if (!handler.text) this.fail('EMPTY_EXPRESSION', 'expected a handler after the event name', i);
+        modifiers.push({ name: 'on', event: mm[2], handler, span: { start: i, end } });
+        i = end;
+        continue;
+      }
       if (src.startsWith('...attributes', i)) {
         i += '...attributes'.length;
         attrs.push({ name: '...attributes', value: { kind: 'bool' }, span: { start: aStart, end: i } });
@@ -521,11 +702,9 @@ class Parser {
       if (src[afterName] === '=') {
         i = skipTrivia(src, afterName + 1);
         if (src[i] === '"' || src[i] === "'") {
-          const q = src[i];
-          const end = src.indexOf(q, i + 1);
-          if (end === -1) this.fail('UNTERMINATED_STRING', 'unterminated attribute value', i);
-          attrs.push({ name, value: { kind: 'string', text: src.slice(i + 1, end) }, span: { start: aStart, end: end + 1 } });
-          i = end + 1;
+          const r = this.attrString(i);
+          attrs.push({ name, value: r.value, span: { start: aStart, end: r.end } });
+          i = r.end;
         } else if (src[i] === '{') {
           const end = skipBalanced(src, i);
           const expr = trimSrc(src, i + 1, end - 1);
@@ -533,7 +712,7 @@ class Parser {
           attrs.push({ name, value: { kind: 'expr', expr }, span: { start: aStart, end } });
           i = end;
         } else {
-          this.fail('ATTR_VALUE', 'attribute values are `"text"` or `{expression}`', i);
+          this.fail('ATTR_VALUE', 'attribute values are `"text"`, `"text {expr}"` or `{expr}`', i);
         }
       } else {
         attrs.push({ name, value: { kind: 'bool' }, span: { start: aStart, end: i } });
@@ -561,120 +740,42 @@ class Parser {
       i = skipTrivia(src, i + tag.length);
       i = this.expect(i, '>', `to close \`</${tag}\``);
     }
-    return { kind: 'element', tag, attrs, children, span: { start, end: i } };
+    return { kind: 'element', tag, attrs, modifiers, children, span: { start, end: i } };
   }
 
-  /** Parses `{…}` in markup: a control-flow block or an interpolated expression. */
-  private braced(start: number): MarkupNode | null {
+  /** A quoted attribute value, which may interpolate `{expr}`s (escape a brace as `\{`). */
+  private attrString(i: number): { value: Attr['value']; end: number } {
     const src = this.src;
-    const j = skipTrivia(src, start + 1);
-    if (wordAt(src, j, 'if')) return this.ifBlock(start, j);
-    if (wordAt(src, j, 'for')) return this.forBlock(start, j);
-    if (wordAt(src, j, 'loading')) return this.loadingBlock(start, j);
-    if (wordAt(src, j, 'errored')) return this.erroredBlock(start, j);
-    const end = skipBalanced(src, start);
-    const inner = src.slice(start + 1, end - 1);
-    if (!stripComments(inner).trim()) return null;
-    return { kind: 'expr', expr: trimSrc(src, start + 1, end - 1), span: { start, end } };
-  }
-
-  /** Parses `{ nodes }` at `i` (which must be `{`) and returns the nodes and the index after `}`. */
-  private blockBody(i: number, what: string): { nodes: MarkupNode[]; end: number } {
-    if (this.src[i] !== '{') this.fail('EXPECTED', `expected \`{\` to open ${what}`, i);
-    const r = this.nodes(i + 1, null);
-    return { nodes: r.nodes, end: r.end + 1 };
-  }
-
-  private closeBlock(i: number, kw: string): number {
-    i = skipTrivia(this.src, i);
-    if (this.src[i] !== '}') this.fail('EXPECTED', `expected \`}\` to close the \`{${kw} …}\` block`, i, i + 1);
-    return i + 1;
-  }
-
-  private ifBlock(start: number, at: number): MarkupNode {
-    const src = this.src;
-    const branches: { cond: Src | null; body: MarkupNode[] }[] = [];
-    let i = at + 2;
+    const q = src[i];
+    const parts: (string | Src)[] = [];
+    let text = '';
+    let j = i + 1;
     for (;;) {
-      const brace = findAtDepth0(src, i, (k) => src[k] === '{');
-      if (brace === -1) this.fail('EXPECTED', 'expected `{` after the `if` condition', i);
-      const cond = trimSrc(src, i, brace);
-      if (!cond.text) this.fail('EMPTY_EXPRESSION', 'expected a condition after `if`', i);
-      const body = this.blockBody(brace, 'the `if` branch');
-      branches.push({ cond, body: body.nodes });
-      i = skipTrivia(src, body.end);
-      if (!wordAt(src, i, 'else')) break;
-      i = skipTrivia(src, i + 4);
-      if (wordAt(src, i, 'if')) {
-        i += 2;
+      if (j >= src.length) this.fail('UNTERMINATED_STRING', 'unterminated attribute value', i);
+      const ch = src[j];
+      if (ch === q) break;
+      if (ch === '\\' && src[j + 1] === '{') {
+        text += '{';
+        j += 2;
         continue;
       }
-      const els = this.blockBody(i, 'the `else` branch');
-      branches.push({ cond: null, body: els.nodes });
-      i = els.end;
-      break;
-    }
-    const end = this.closeBlock(i, 'if');
-    return { kind: 'if', branches, span: { start, end } };
-  }
-
-  private forBlock(start: number, at: number): MarkupNode {
-    const src = this.src;
-    let i = skipTrivia(src, at + 3);
-    const item = this.ident(i, 'a loop variable name').name;
-    i = skipTrivia(src, i + item.length);
-    let index: string | null = null;
-    if (src[i] === ',') {
-      i = skipTrivia(src, i + 1);
-      index = this.ident(i, 'an index variable name').name;
-      i = skipTrivia(src, i + index.length);
-    }
-    i = skipTrivia(src, this.expectWord(i, 'in'));
-    const stop = findAtDepth0(src, i, (k) => src[k] === '{' || wordAt(src, k, 'key'));
-    if (stop === -1) this.fail('EXPECTED', 'expected `{` after the list expression', i);
-    const list = trimSrc(src, i, stop);
-    if (!list.text) this.fail('EMPTY_EXPRESSION', 'expected a list expression after `in`', i);
-    let key: Src | null = null;
-    i = stop;
-    if (wordAt(src, i, 'key')) {
-      const brace = findAtDepth0(src, i + 3, (k) => src[k] === '{');
-      if (brace === -1) this.fail('EXPECTED', 'expected `{` after the key expression', i);
-      key = trimSrc(src, i + 3, brace);
-      i = brace;
-    }
-    const body = this.blockBody(i, 'the loop body');
-    const end = this.closeBlock(body.end, 'for');
-    return { kind: 'for', item, index, list, key, body: body.nodes, span: { start, end } };
-  }
-
-  private loadingBlock(start: number, at: number): MarkupNode {
-    const src = this.src;
-    let i = skipTrivia(src, at + 'loading'.length);
-    i = skipTrivia(src, this.expectWord(i, 'fallback'));
-    const fallback = this.blockBody(i, 'the loading fallback');
-    const body = this.blockBody(skipTrivia(src, fallback.end), 'the loading body');
-    const end = this.closeBlock(body.end, 'loading');
-    return { kind: 'loading', fallback: fallback.nodes, body: body.nodes, span: { start, end } };
-  }
-
-  private erroredBlock(start: number, at: number): MarkupNode {
-    const src = this.src;
-    let i = skipTrivia(src, at + 'errored'.length);
-    i = skipTrivia(src, this.expectWord(i, 'fallback'));
-    let param = 'error';
-    if (src[i] === '(') {
-      const pEnd = skipBalanced(src, i);
-      const p = src.slice(i + 1, pEnd - 1).trim();
-      if (p) {
-        if (!/^[A-Za-z_$][\w$]*$/.test(p)) this.fail('ERRORED_SYNTAX', 'the fallback parameter is a single name: `fallback(e)`', i + 1, pEnd - 1);
-        param = p;
+      if (ch === '{') {
+        const end = skipBalanced(src, j);
+        if (text) parts.push(text);
+        text = '';
+        const expr = trimSrc(src, j + 1, end - 1);
+        if (!expr.text) this.fail('EMPTY_EXPRESSION', 'expected an expression inside `{}`', j, end);
+        parts.push(expr);
+        j = end;
+        continue;
       }
-      i = skipTrivia(src, pEnd);
+      text += ch;
+      j++;
     }
-    const fallback = this.blockBody(i, 'the error fallback');
-    const body = this.blockBody(skipTrivia(src, fallback.end), 'the errored body');
-    const end = this.closeBlock(body.end, 'errored');
-    return { kind: 'errored', param, fallback: fallback.nodes, body: body.nodes, span: { start, end } };
+    if (text) parts.push(text);
+    const end = j + 1;
+    if (parts.every((p) => typeof p === 'string')) return { value: { kind: 'string', text: parts.join('') }, end };
+    return { value: { kind: 'concat', parts }, end };
   }
 }
 

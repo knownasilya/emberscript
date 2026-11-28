@@ -226,7 +226,7 @@ export function readStatementEnd(src: string, i: number, isStart: (j: number) =>
  */
 export function findGuess(text: string): number[] {
   const out: number[] = [];
-  const re = /\bguess\s+[A-Za-z_$]/g;
+  const re = /\bguess\s+[@A-Za-z_$]/g;
   const code = codeMask(text);
   let m: RegExpExecArray | null;
   while ((m = re.exec(text))) {

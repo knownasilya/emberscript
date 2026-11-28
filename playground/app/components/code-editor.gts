@@ -1,7 +1,18 @@
 import Modifier from 'ember-modifier';
 import { registerDestructor } from '@ember/destroyable';
 import { EditorState } from '@codemirror/state';
-import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter } from '@codemirror/view';
+import {
+  Decoration,
+  EditorView,
+  MatchDecorator,
+  ViewPlugin,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  type DecorationSet,
+  type ViewUpdate,
+} from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { javascript } from '@codemirror/lang-javascript';
 import { bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
@@ -21,7 +32,28 @@ const highlight = HighlightStyle.define([
   { tag: [t.function(t.variableName), t.function(t.propertyName)], color: 'var(--syn-fn)' },
 ]);
 
+/** Colours the parts of `.gx` that the JavaScript grammar doesn't know about. */
+const gxKeywords = new MatchDecorator({
+  regexp: /\b(component|source|action|effect|guess|fn)\b(?=\s+[@\w(])|:=|\{[#/]?(?:if|unless|each|loading|errored)\b|\{else(?: if| as)?\b|\{yield\}|\{on\b|\{\/(?:if|unless|each|loading|errored)\}|(?<=[{\s(])@\w+/g,
+  decoration: (m) => Decoration.mark({ class: m[0].startsWith('@') ? 'cm-gx-arg' : 'cm-gx-keyword' }),
+});
+
+const gxHighlight = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = gxKeywords.createDeco(view);
+    }
+    update(update: ViewUpdate) {
+      this.decorations = gxKeywords.updateDeco(update, this.decorations);
+    }
+  },
+  { decorations: (v) => v.decorations },
+);
+
 const theme = EditorView.theme({
+  '.cm-gx-keyword, .cm-gx-keyword span': { color: 'var(--syn-keyword) !important', fontWeight: '600' },
+  '.cm-gx-arg, .cm-gx-arg span': { color: 'var(--syn-attr) !important' },
   '&': { height: '100%', fontSize: '13.5px', backgroundColor: 'var(--editor-bg)', color: 'var(--fg)' },
   '.cm-scroller': { fontFamily: 'var(--mono)', lineHeight: '1.55' },
   '.cm-gutters': { backgroundColor: 'var(--editor-bg)', color: 'var(--muted)', border: 'none' },
@@ -63,6 +95,7 @@ class CodeMirror extends Modifier<CodeMirrorSignature> {
             lintGutter(),
             javascript({ jsx: true, typescript: true }),
             syntaxHighlighting(highlight),
+            gxHighlight,
             keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
             EditorState.tabSize.of(2),
             theme,

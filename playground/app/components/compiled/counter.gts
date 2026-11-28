@@ -27,6 +27,14 @@ export default class Counter extends Component<CounterSignature> {
   }
 
   <template>
-    <div class="counter"><button {{on "click" this.__e1}}>-</button><output>{{this.count}}</output><button {{on "click" this.__e2}}>+</button><p>Double is {{this.double}}, and {{this.count}} is {{this.parity}}.</p>{{#if this.__e3}}<p class="warning">That's a lot of clicking.</p>{{/if}}</div>
+    <div class="counter">
+      <button {{on "click" this.__e1}}>-</button>
+      <output>{{this.count}}</output>
+      <button {{on "click" this.__e2}}>+</button>
+      <p>Double is {{this.double}}, and {{this.count}} is {{this.parity}}.</p>
+      {{#if this.__e3}}
+        <p class="warning">That's a lot of clicking.</p>
+      {{/if}}
+    </div>
   </template>
 }

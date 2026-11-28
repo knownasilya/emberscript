@@ -1,23 +1,27 @@
-// Components take props and children. Props are read-only: a child changes
-// its parent's state by calling a callback the parent passed down.
+// Components take @arguments and a block ({yield}). Arguments are read-only:
+// a child changes its parent's state by calling a callback the parent passed.
 // A <style> in a component is scoped to it (<style global> is not).
-component Card(props: { title: string }) {
-  <div class="card">
-    <h3>{props.title}</h3>
-    {props.children}
-  </div>
-  <style>
-    .card { border: 1px solid #d9d3cb; border-radius: 10px; padding: 14px 18px; max-width: 360px; }
-    h3 { margin-top: 0; color: #e04e39; }
-  </style>
+component Card(@title: string) {
+  <template>
+    <div class="card">
+      <h3>{@title}</h3>
+      {yield}
+    </div>
+    <style>
+      .card { border: 1px solid #d9d3cb; border-radius: 10px; padding: 14px 18px; max-width: 360px; }
+      h3 { margin-top: 0; color: #e04e39; }
+    </style>
+  </template>
 }
 
-component Stepper(props: { value: number; onChange: (n: number) => void }) {
-  <span class="stepper">
-    <button onClick={() => props.onChange(props.value - 1)}>−</button>
-    <b>{props.value}</b>
-    <button onClick={() => props.onChange(props.value + 1)}>+</button>
-  </span>
+component Stepper(@value: number, @onChange: (n: number) => void) {
+  <template>
+    <span class="stepper">
+      <button {on "click" () => @onChange(@value - 1)}>−</button>
+      <b>{@value}</b>
+      <button {on "click" () => @onChange(@value + 1)}>+</button>
+    </span>
+  </template>
 }
 
 fn describe(area: number): string => area > 20 ? 'roomy' : area > 8 ? 'cozy' : 'snug'
@@ -27,9 +31,11 @@ export default component App() {
   source height := 4
   area = width * height
 
-  <Card title="Rectangle">
-    <p>Width <Stepper value={width} onChange={(n: number) => { width := n }} /></p>
-    <p>Height <Stepper value={height} onChange={(n: number) => { height := n }} /></p>
-    <p>Area: {area} ({describe(area)})</p>
-  </Card>
+  <template>
+    <Card @title="Rectangle">
+      <p>Width <Stepper @value={width} @onChange={(n: number) => { width := n }} /></p>
+      <p>Height <Stepper @value={height} @onChange={(n: number) => { height := n }} /></p>
+      <p>Area: {area} ({describe(area)})</p>
+    </Card>
+  </template>
 }

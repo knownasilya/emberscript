@@ -1,5 +1,5 @@
 import { parseExpression } from '@babel/parser';
-import { findGuess, findWalrus } from './scan.js';
+import { codeMask, findGuess, findWalrus, isIdentStart } from './scan.js';
 import type { Src } from './ast.js';
 
 export type BindingKind =
@@ -7,7 +7,7 @@ export type BindingKind =
   | 'equation'
   | 'await'
   | 'action'
-  | 'props'
+  | 'arg' // a component argument, `@name` (resolved by its `@`-prefixed name)
   | 'local' // a markup block local (`for` item/index, `errored` param)
   | 'module' // a pure module-level value: pure import, fn, const, component
   | 'module-io' // an import not marked pure
@@ -19,6 +19,9 @@ export interface Binding {
   kind: BindingKind;
   name: string;
 }
+
+/** Stands in for `@` in argument names while Babel parses the code. */
+const ARG = '\u00aa';
 
 export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure']);
 
@@ -159,6 +162,13 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
   for (const m of walrus) text = text.slice(0, m) + ' =' + text.slice(m + 2);
   // `guess x := v` becomes `$gues, x  = v` (same length) so Babel can parse it.
   for (const g of findGuess(src.text)) text = text.slice(0, g) + '$gues,' + text.slice(g + 6);
+  // `@name` becomes `ªname` (same length; `ª` is a valid identifier start).
+  {
+    const mask = codeMask(text);
+    for (let k = 0; k < text.length; k++) {
+      if (text[k] === '@' && mask[k] && isIdentStart(text[k + 1])) text = text.slice(0, k) + ARG + text.slice(k + 1);
+    }
+  }
   /** Walrus offsets inside ranges that a guess rewrites wholesale. */
   const consumed = new Set<number>();
 
@@ -192,6 +202,8 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
   }
 
   const P = prefix.length;
+  const resolve = (name: string): Binding | undefined =>
+    name.startsWith(ARG) ? opts.resolve('@' + name.slice(1)) : opts.resolve(name);
   const rel = (n: any) => n.start - P;
   const abs = (n: any) => src.start + rel(n);
   const absEnd = (n: any) => src.start + n.end - P;
@@ -220,7 +232,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
   };
 
   const rewriteIdentifier = (node: any, binding: Binding) => {
-    if (binding.kind === 'props') edits.push({ start: rel(node), end: node.end - P, text: 'this.args' });
+    if (binding.kind === 'arg') edits.push({ start: rel(node), end: node.end - P, text: `this.args.${node.name.slice(1)}` });
     else edits.push({ start: rel(node), end: node.end - P, text: `this.${node.name}` });
   };
 
@@ -228,8 +240,12 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
   const reference = (node: any, scope: Scope | null, fnDepth: number): string | null => {
     const name: string = node.name;
     if (lookupLocal(name, scope)) return null;
-    const b = opts.resolve(name);
+    const b = resolve(name);
     if (!b) {
+      if (name.startsWith(ARG)) {
+        report('UNKNOWN_ARG', `\`@${name.slice(1)}\` is not an argument of this component: declare it, e.g. \`component Name(@${name.slice(1)}: Type)\``, node);
+        return null;
+      }
       if (GLOBALS.has(name)) return null;
       report('UNKNOWN_NAME', `\`${name}\` is not defined`, node);
       return null;
@@ -241,9 +257,9 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       case 'action':
         result.reads.push({ name, deferred: fnDepth > 0, start: abs(node), end: absEnd(node) });
         return `this.${name}`;
-      case 'props':
-        result.reads.push({ name, deferred: fnDepth > 0, start: abs(node), end: absEnd(node) });
-        return 'this.args';
+      case 'arg':
+        result.reads.push({ name: '@' + name.slice(1), deferred: fnDepth > 0, start: abs(node), end: absEnd(node) });
+        return `this.args.${name.slice(1)}`;
       case 'local':
         result.locals.add(name);
         return null;
@@ -336,7 +352,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       visit(target, scope, fnDepth);
       return;
     }
-    const b = opts.resolve(root.name);
+    const b = resolve(root.name);
     if (!walrusOp) {
       report(
         'ASSIGNMENT_OPERATOR',
@@ -372,8 +388,8 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
           `\`${root.name}\` is loaded data: only sources are written. Change records with \`save(${root.name}, { … })\``,
           target,
         );
-      } else if (b.kind === 'props') {
-        report('WRITE_TO_PROP', 'props are read-only: pass a callback from the parent and call it instead', target);
+      } else if (b.kind === 'arg') {
+        report('WRITE_TO_ARG', `\`@${root.name.slice(1)}\` is an argument, and arguments are read-only: have the parent pass a callback and call it instead`, target);
       } else if (b.kind === 'local') {
         report('WRITE_TO_NON_SOURCE', `\`${root.name}\` is a block variable: only sources are written`, target);
       } else {
@@ -385,7 +401,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
     if (!isMember) {
       if (b.kind === 'source' || b.kind === 'equation' || b.kind === 'await' || b.kind === 'action') {
         edits.push({ start: rel(root), end: root.end - P, text: `this.${root.name}` });
-      } else if (b.kind === 'props') {
+      } else if (b.kind === 'arg') {
         rewriteIdentifier(root, b);
       }
     } else {
@@ -396,13 +412,13 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
   const visitCall = (node: any, scope: Scope | null, fnDepth: number, allowIo: boolean) => {
     const callee = node.callee;
     if (callee.type === 'Identifier' && !lookupLocal(callee.name, scope)) {
-      const b = opts.resolve(callee.name);
+      const b = resolve(callee.name);
       if (b?.kind === 'builtin') {
         const name = callee.name;
         if (name !== 'pending' && name !== 'failure') ioCheck(node, `\`${name}(…)\``, fnDepth, allowIo && name === 'request');
         if (name === 'pending' || name === 'failure') {
           const arg = node.arguments[0];
-          const ab = arg?.type === 'Identifier' && !lookupLocal(arg.name, scope) ? opts.resolve(arg.name) : undefined;
+          const ab = arg?.type === 'Identifier' && !lookupLocal(arg.name, scope) ? resolve(arg.name) : undefined;
           if (node.arguments.length !== 1 || ab?.kind !== 'action') {
             report('ACTION_STATE_TARGET', `\`${name}(x)\` takes the name of an action`, node);
           } else {
@@ -415,7 +431,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
         }
         if (name === 'refresh') {
           const arg = node.arguments[0];
-          const ab = arg?.type === 'Identifier' ? opts.resolve(arg.name) : undefined;
+          const ab = arg?.type === 'Identifier' ? resolve(arg.name) : undefined;
           if (node.arguments.length !== 1 || ab?.kind !== 'await' || lookupLocal(arg.name, scope)) {
             report('REFRESH_TARGET', '`refresh(x)` takes a name bound with `x = await …`', node);
           } else {
@@ -465,7 +481,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
     const between = { start: left.end - P, end: rel(a.right) };
     markWalrusConsumed(between.start, between.end);
     if (left.type === 'Identifier') {
-      const b = lookupLocal(left.name, scope) ? undefined : opts.resolve(left.name);
+      const b = lookupLocal(left.name, scope) ? undefined : resolve(left.name);
       if (b?.kind === 'source') {
         result.writes.push(left.name);
         edits.push({ start: rel(left), end: between.end, text: `__t.source(this, ${JSON.stringify(left.name)}, ` });
@@ -486,7 +502,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
     }
     if ((left.type === 'MemberExpression' || left.type === 'OptionalMemberExpression') && !left.computed && left.property.type === 'Identifier') {
       const root = targetRoot(left);
-      const rb = root && !lookupLocal(root.name, scope) ? opts.resolve(root.name) : undefined;
+      const rb = root && !lookupLocal(root.name, scope) ? resolve(root.name) : undefined;
       if (rb?.kind === 'source') {
         report('MEMBER_WRITE', `\`${root.name}\` is a source: guess the whole value, \`guess ${root.name} := { ...${root.name}, … }\``, left);
         return;
@@ -511,7 +527,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
         return;
       }
       case 'ThisExpression':
-        report('THIS', '`this` is not available: refer to sources, equations and props by name', node);
+        report('THIS', '`this` is not available: refer to sources and equations by name, and to arguments as `@name`', node);
         return;
       case 'JSXElement':
       case 'JSXFragment':
@@ -524,12 +540,6 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       case 'MemberExpression':
       case 'OptionalMemberExpression': {
         const obj = node.object;
-        if (obj.type === 'Identifier' && !node.computed && node.property.name === 'children') {
-          const b = lookupLocal(obj.name, scope) ? undefined : opts.resolve(obj.name);
-          if (b?.kind === 'props') {
-            report('CHILDREN_OUTSIDE_VIEW', '`props.children` can only be rendered in the view, as `{props.children}`', node);
-          }
-        }
         visit(obj, scope, fnDepth);
         if (node.computed) visit(node.property, scope, fnDepth);
         return;

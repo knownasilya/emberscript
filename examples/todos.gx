@@ -11,6 +11,7 @@ export default component Todos() {
   todos: Todo[] = await request(query('todo', {}))
   visible = showDone ? todos : todos.filter((t) => !t.done)
   remaining = todos.filter((t) => !t.done).length
+  saveError = failure(add) ?? failure(toggle) ?? failure(remove)
 
   action add() {
     const title = draft.trim()
@@ -33,34 +34,40 @@ export default component Todos() {
     refresh(todos)
   }
 
-  <section class="todos">
-    <form onSubmit={(e: Event) => { e.preventDefault(); add() }}>
-      <input placeholder="What needs doing?" value={draft} onInput={(e: Event) => { draft := (e.target as HTMLInputElement).value }} />
-      <button type="submit" disabled={pending(add)}>{pending(add) ? 'Adding…' : 'Add'}</button>
-    </form>
-    <label class="muted">
-      <input type="checkbox" checked={showDone} onChange={() => { showDone := !showDone }} />
-      Show finished
-    </label>
-    {if failure(add) || failure(toggle) || failure(remove) {
-      <p class="error">Couldn't save, so the change was undone. {(failure(add) ?? failure(toggle) ?? failure(remove))?.message}</p>
-    }}
-    {errored fallback(e) {
-      <p class="error">{e.message}</p>
-      <button onClick={() => refresh(todos)}>Retry</button>
-    } {
-      {loading fallback { <p class="muted">Loading todos…</p> } {
-        <ul>
-          {for todo in visible key todo.id {
-            <li class={todo.done ? 'done' : ''}>
-              <input type="checkbox" checked={todo.done} disabled={todo.id.startsWith('new-')} onChange={() => toggle(todo)} />
-              <span>{todo.title}</span>
-              <button class="link" title="Delete" disabled={todo.id.startsWith('new-')} onClick={() => remove(todo)}>✕</button>
-            </li>
-          }}
-        </ul>
-        <p class="muted">{remaining} left</p>
-      }}
-    }}
-  </section>
+  <template>
+    <section class="todos">
+      <form {on "submit" (e: Event) => { e.preventDefault(); add() }}>
+        <input placeholder="What needs doing?" value={draft} {on "input" (e: Event) => { draft := (e.target as HTMLInputElement).value }} />
+        <button type="submit" disabled={pending(add)}>{pending(add) ? 'Adding…' : 'Add'}</button>
+      </form>
+      <label class="muted">
+        <input type="checkbox" checked={showDone} {on "change" () => { showDone := !showDone }} />
+        Show finished
+      </label>
+      {#if saveError}
+        <p class="error">Couldn't save, so the change was undone. {saveError.message}</p>
+      {/if}
+      {#errored}
+        {#loading}
+          <ul>
+            {#each visible key="id" as |todo|}
+              <li class="todo {todo.done ? 'done' : ''}">
+                <input type="checkbox" checked={todo.done} disabled={todo.id.startsWith('new-')} {on "change" () => toggle(todo)} />
+                <span>{todo.title}</span>
+                <button class="link" title="Delete" disabled={todo.id.startsWith('new-')} {on "click" () => remove(todo)}>✕</button>
+              </li>
+            {else}
+              <li class="muted">Nothing to do.</li>
+            {/each}
+          </ul>
+          <p class="muted">{remaining} left</p>
+        {else}
+          <p class="muted">Loading todos…</p>
+        {/loading}
+      {else as |e|}
+        <p class="error">{e.message}</p>
+        <button {on "click" () => refresh(todos)}>Retry</button>
+      {/errored}
+    </section>
+  </template>
 }

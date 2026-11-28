@@ -32,6 +32,10 @@ export default class Clock extends Component<ClockSignature> {
   }
 
   <template>
-    <div class="clock"><p class="big">{{this.time}}</p><button {{on "click" this.__e2}}>{{this.__e3}}</button></div>{{this.__effect1}}
+    <div class="clock">
+        <p class="big">{{this.time}}</p>
+        <button {{on "click" this.__e2}}>{{this.__e3}}</button>
+      </div>
+    {{this.__effect1}}
   </template>
 }

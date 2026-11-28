@@ -11,8 +11,10 @@ export default component Clock() {
     return () => clearInterval(id)
   }
 
-  <div class="clock">
-    <p class="big">{time}</p>
-    <button onClick={() => { running := !running }}>{running ? 'Pause' : 'Resume'}</button>
-  </div>
+  <template>
+    <div class="clock">
+      <p class="big">{time}</p>
+      <button {on "click" () => { running := !running }}>{running ? 'Pause' : 'Resume'}</button>
+    </div>
+  </template>
 }

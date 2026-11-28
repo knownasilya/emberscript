@@ -12,13 +12,13 @@ A component's members bind names. A name's kind decides what you can do with it:
 | equation | `x = e` | yes | no | no |
 | await | `x = await call` | yes, under boundaries | no | its awaited call |
 | action | `action f() {}` | as a value or a call | no | yes |
-| props | `component C(props)` | yes | no | — |
-| block local | `for x in …`, `fallback(e)` | yes, inside the block | no | — |
+| argument | `component C(@title: string)` | yes, as `@title` | no | — |
+| block local | `{#each … as \|x\|}`, `{else as \|e\|}` | yes, inside the block | no | — |
 | module | imports, `fn`, `const`, components | yes | no | only non-`pure` imports |
 
 *Imperative code* is the body of an action or effect, or any function written inline: an event handler, a callback passed to a child, a `setInterval` callback inside an effect. Everything else is *derivation*: equations, the initial values of sources, the awaited call's arguments, and expressions in the view.
 
-The checker walks every expression with this table in hand. While it walks, it rewrites names to their compiled form (`count` → `this.count`, `props` → `this.args`) and records which bindings each derivation reads. A read inside a nested function is marked *deferred*. Deferred reads happen at call time, not render time, so they don't count as render-time dependencies.
+The checker walks every expression with this table in hand. While it walks, it rewrites names to their compiled form (`count` → `this.count`, `@title` → `this.args.title`) and records which bindings each derivation reads. A read inside a nested function is marked *deferred*. Deferred reads happen at call time, not render time, so they don't count as render-time dependencies.
 
 ## Equations and cycles
 
@@ -88,13 +88,16 @@ A scoped `<style>` has to be at the top level of the view, because that's where 
 
 ## The view
 
+The source template is Glimmer with single braces and JavaScript expressions, so lowering is mostly a 1:1 rewrite: `{#if}` → `{{#if}}`, `{on "click" f}` → `{{on "click" …}}`, `@args` stay `@args`, and text and whitespace pass through unchanged. While parsing, the walker swaps `@name` for a same-length identifier so Babel can read it, then rewrites it to `this.args.name`.
+
+
 The view lowers to a strict-mode Glimmer template:
 
-- **Paths** (`user.name`, `props.title`, `todo.done`) stay paths.
+- **Paths** (`user.name`, `@title`, `todo.done`) stay paths.
 - **Other expressions** become generated members:
   - A getter (`get __e1() { … }`) when the expression uses no block locals.
   - An arrow field when the expression is itself a function, such as an event handler.
-  - A helper that takes the locals (`__e2 = (todo) => …`, invoked as `(this.__e2 todo)`) when it uses `for` or `errored` locals.
+  - A helper that takes the locals (`__e2 = (todo) => …`, invoked as `(this.__e2 todo)`) when it uses `{#each}` or `{#errored}` locals.
 - **`if` conditions** go through `truthy` (or `!!` in a getter), so that `[]` is truthy as in JavaScript. In `{{#if}}`, Glimmer treats an empty array as false.
 
 ## Targets

@@ -4,13 +4,15 @@ export default component Counter() {
   double = count * 2
   parity = count % 2 === 0 ? 'even' : 'odd'
 
-  <div class="counter">
-    <button onClick={() => { count := count - 1 }}>-</button>
-    <output>{count}</output>
-    <button onClick={() => { count := count + 1 }}>+</button>
-    <p>Double is {double}, and {count} is {parity}.</p>
-    {if count > 5 {
-      <p class="warning">That's a lot of clicking.</p>
-    }}
-  </div>
+  <template>
+    <div class="counter">
+      <button {on "click" () => { count := count - 1 }}>-</button>
+      <output>{count}</output>
+      <button {on "click" () => { count := count + 1 }}>+</button>
+      <p>Double is {double}, and {count} is {parity}.</p>
+      {#if count > 5}
+        <p class="warning">That's a lot of clicking.</p>
+      {/if}
+    </div>
+  </template>
 }

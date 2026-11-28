@@ -118,13 +118,20 @@ export interface EffectMember {
 
 export type Member = SourceMember | EquationMember | AwaitMember | ActionMember | EffectMember;
 
+export interface ArgDecl {
+  name: string;
+  optional: boolean;
+  type: string | null;
+  span: Span;
+}
+
 export interface ComponentItem {
   kind: 'component';
   name: string;
   exported: boolean;
   isDefault: boolean;
-  propsName: string | null;
-  propsType: string | null;
+  /** Declared `@args`, as in `component Card(@title: string, @count?: number)`. */
+  args: ArgDecl[];
   members: Member[];
   view: MarkupNode[];
   span: Span;
@@ -140,11 +147,22 @@ export interface Module {
 export type AttrValue =
   | { kind: 'string'; text: string }
   | { kind: 'expr'; expr: Src }
+  /** `"text {expr} text"`: a string with interpolations. */
+  | { kind: 'concat'; parts: (string | Src)[] }
   | { kind: 'bool' };
 
 export interface Attr {
+  /** `class`, or `@title` for a component argument. */
   name: string;
   value: AttrValue;
+  span: Span;
+}
+
+/** `{on "click" handler}` in an element's attribute list. */
+export interface Modifier {
+  name: 'on';
+  event: string;
+  handler: Src;
   span: Span;
 }
 
@@ -152,6 +170,7 @@ export interface ElementNode {
   kind: 'element';
   tag: string;
   attrs: Attr[];
+  modifiers: Modifier[];
   children: MarkupNode[];
   span: Span;
 }
@@ -168,22 +187,31 @@ export interface ExprNode {
   span: Span;
 }
 
-export interface IfNode {
-  kind: 'if';
-  branches: { cond: Src | null; body: MarkupNode[] }[];
+export interface YieldNode {
+  kind: 'yield';
   span: Span;
 }
 
-export interface ForNode {
-  kind: 'for';
+/** `{#if}` / `{#unless}` with `{else if}` and `{else}` branches. */
+export interface IfNode {
+  kind: 'if';
+  branches: { cond: Src | null; negate: boolean; body: MarkupNode[] }[];
+  span: Span;
+}
+
+/** `{#each list key="id" as |item index|} … {else} … {/each}` */
+export interface EachNode {
+  kind: 'each';
   item: string;
   index: string | null;
   list: Src;
-  key: Src | null;
+  key: string | null;
   body: MarkupNode[];
+  inverse: MarkupNode[] | null;
   span: Span;
 }
 
+/** `{#loading} body {else} fallback {/loading}` */
 export interface LoadingNode {
   kind: 'loading';
   fallback: MarkupNode[];
@@ -191,6 +219,7 @@ export interface LoadingNode {
   span: Span;
 }
 
+/** `{#errored} body {else as |e|} fallback {/errored}` */
 export interface ErroredNode {
   kind: 'errored';
   param: string;
@@ -199,4 +228,4 @@ export interface ErroredNode {
   span: Span;
 }
 
-export type MarkupNode = ElementNode | TextNode | ExprNode | IfNode | ForNode | LoadingNode | ErroredNode;
+export type MarkupNode = ElementNode | TextNode | ExprNode | YieldNode | IfNode | EachNode | LoadingNode | ErroredNode;

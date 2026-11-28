@@ -10,10 +10,14 @@ interface CardSignature {
 
 class Card extends Component<CardSignature> {
   <template>
-    <div class="card"><h3>{{@title}}</h3>{{yield}}</div><style scoped>
-        .card { border: 1px solid #d9d3cb; border-radius: 10px; padding: 14px 18px; max-width: 360px; }
-        h3 { margin-top: 0; color: #e04e39; }
-      </style>
+    <div class="card">
+      <h3>{{@title}}</h3>
+      {{yield}}
+    </div>
+    <style scoped>
+      .card { border: 1px solid #d9d3cb; border-radius: 10px; padding: 14px 18px; max-width: 360px; }
+      h3 { margin-top: 0; color: #e04e39; }
+    </style>
   </template>
 }
 
@@ -27,7 +31,11 @@ class Stepper extends Component<StepperSignature> {
   __e2 = () => this.args.onChange(this.args.value + 1);
 
   <template>
-    <span class="stepper"><button {{on "click" this.__e1}}>−</button><b>{{@value}}</b><button {{on "click" this.__e2}}>+</button></span>
+    <span class="stepper">
+      <button {{on "click" this.__e1}}>−</button>
+      <b>{{@value}}</b>
+      <button {{on "click" this.__e2}}>+</button>
+    </span>
   </template>
 }
 
@@ -57,6 +65,10 @@ export default class App extends Component<AppSignature> {
   }
 
   <template>
-    <Card @title="Rectangle"><p>Width <Stepper @value={{this.width}} @onChange={{this.__e1}} /></p><p>Height <Stepper @value={{this.height}} @onChange={{this.__e2}} /></p><p>Area: {{this.area}} ({{this.__e3}})</p></Card>
+    <Card @title="Rectangle">
+      <p>Width <Stepper @value={{this.width}} @onChange={{this.__e1}} /></p>
+      <p>Height <Stepper @value={{this.height}} @onChange={{this.__e2}} /></p>
+      <p>Area: {{this.area}} ({{this.__e3}})</p>
+    </Card>
   </template>
 }

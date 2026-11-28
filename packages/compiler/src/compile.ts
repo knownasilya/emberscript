@@ -4,6 +4,7 @@ import type {
   ComponentItem,
   Diagnostic,
   EffectMember,
+  Attr,
   ElementNode,
   MarkupNode,
   Member,
@@ -37,7 +38,7 @@ export interface CompileResult {
 }
 
 const RESERVED = new Set([
-  'args', 'store', 'constructor', 'isDestroying', 'isDestroyed', 'willDestroy', 'toString', 'props',
+  'args', 'store', 'constructor', 'isDestroying', 'isDestroyed', 'willDestroy', 'toString',
 ]);
 
 const RUNTIME_MODULE = '@emberscript/runtime';
@@ -330,7 +331,10 @@ class ComponentGen {
 
   run(): string {
     const c = this.c;
-    if (c.propsName) this.bindings.set(c.propsName, { kind: 'props', name: c.propsName });
+    for (const a of c.args) {
+      if (this.bindings.has(`@${a.name}`)) this.report('DUPLICATE_NAME', `\`@${a.name}\` is declared twice`, a.span.start, a.span.end);
+      this.bindings.set(`@${a.name}`, { kind: 'arg', name: `@${a.name}` });
+    }
     for (const member of c.members) {
       if (member.kind === 'effect') continue;
       const { name, nameSpan } = member;
@@ -362,7 +366,7 @@ class ComponentGen {
       const what = read.name === root ? `\`${root}\` is loading on first render` : `\`${read.name}\` waits for \`${root}\`, which is loading on first render`;
       this.report(
         'ASYNC_OUTSIDE_LOADING_BOUNDARY',
-        `${what}: wrap this part of the view in \`{loading fallback { … } { … }}\``,
+        `${what}: wrap this part of the view in \`{#loading} … {else} … {/loading}\``,
         read.start,
         read.end,
       );
@@ -370,7 +374,7 @@ class ComponentGen {
     for (const [root, read] of out.errors) {
       this.report(
         'UNHANDLED_FAILURE',
-        `\`${read.name}\` can fail${read.name === root ? '' : ` (it depends on \`${root}\`)`}: wrap this part of the view in \`{errored fallback(e) { … } { … }}\`, or add \`catch (e) => …\` to the \`await\``,
+        `\`${read.name}\` can fail${read.name === root ? '' : ` (it depends on \`${root}\`)`}: wrap this part of the view in \`{#errored} … {else as |e|} … {/errored}\`, or add \`catch (e) => …\` to the \`await\``,
         read.start,
         read.end,
       );
@@ -641,19 +645,14 @@ class ComponentGen {
 
   renderNode(node: MarkupNode, ctx: ViewCtx): RenderOut {
     switch (node.kind) {
-      case 'text': {
-        let text = node.text;
-        if (/^\s*$/.test(text) && text.includes('\n')) text = '';
-        text = text.replace(/\s*\n\s*/g, ' ');
-        return { tpl: escapeText(text), pending: new Map(), errors: new Map() };
-      }
+      case 'text':
+        // Glimmer treats whitespace like HTML, so the source's layout is kept.
+        return { tpl: escapeText(node.text), pending: new Map(), errors: new Map() };
+      case 'yield':
+        this.usesChildren = true;
+        return { tpl: '{{yield}}', pending: new Map(), errors: new Map() };
       case 'expr': {
-        const e = node.expr;
-        if (this.isChildren(e)) {
-          this.usesChildren = true;
-          return { tpl: '{{yield}}', pending: new Map(), errors: new Map() };
-        }
-        const v = this.value(e, ctx);
+        const v = this.value(node.expr, ctx);
         return { tpl: `{{${v.mustache}}}`, pending: v.pending, errors: v.errors };
       }
       case 'element':
@@ -663,7 +662,7 @@ class ComponentGen {
         node.branches.forEach((b, i) => {
           let open: string;
           if (b.cond) {
-            const v = this.value(b.cond, ctx, 'cond');
+            const v = this.value(b.cond, ctx, b.negate ? 'not' : 'cond');
             merge(out, { tpl: '', pending: v.pending, errors: v.errors });
             open = i === 0 ? `{{#if ${v.sub}}}` : `{{else if ${v.sub}}}`;
           } else {
@@ -676,29 +675,22 @@ class ComponentGen {
         out.tpl += '{{/if}}';
         return out;
       }
-      case 'for': {
+      case 'each': {
         const list = this.value(node.list, ctx);
-        let keyAttr = '';
-        if (node.key) {
-          const k = node.key.text.trim();
-          if (k === node.item) keyAttr = ' key="@identity"';
-          else if (k.startsWith(`${node.item}.`) && /^[\w$.]+$/.test(k.slice(node.item.length + 1))) {
-            keyAttr = ` key=${JSON.stringify(k.slice(node.item.length + 1))}`;
-          } else {
-            this.report('KEY_SYNTAX', `a key is the item or one of its fields, e.g. \`key ${node.item}.id\``, node.key.start, node.key.start + node.key.text.length);
-          }
-        }
+        const keyAttr = node.key ? ` key=${JSON.stringify(node.key)}` : '';
         const locals = [node.item, ...(node.index ? [node.index] : [])];
         this.localsStack.push(...locals);
         const body = this.renderNodes(node.body, { locals: [...ctx.locals, ...locals] });
         this.localsStack.length -= locals.length;
+        const inverse = node.inverse ? this.renderNodes(node.inverse, ctx) : null;
         const out: RenderOut = {
-          tpl: `{{#each ${list.sub}${keyAttr} as |${locals.join(' ')}|}}${body.tpl}{{/each}}`,
+          tpl: `{{#each ${list.sub}${keyAttr} as |${locals.join(' ')}|}}${body.tpl}${inverse ? `{{else}}${inverse.tpl}` : ''}{{/each}}`,
           pending: new Map(),
           errors: new Map(),
         };
         merge(out, { tpl: '', pending: list.pending, errors: list.errors });
         merge(out, { ...body, tpl: '' });
+        if (inverse) merge(out, { ...inverse, tpl: '' });
         return out;
       }
       case 'loading': {
@@ -740,11 +732,6 @@ class ComponentGen {
     }
   }
 
-  isChildren(e: Src): boolean {
-    const p = this.c.propsName;
-    return !!p && e.text.replace(/\s+/g, '') === `${p}.children` && this.resolve(p)?.kind === 'props';
-  }
-
   /**
    * Scoped `<style>` blocks belong at the top level of the view (where
    * ember-scoped-css expects them). For the `runtime` target, picks the class
@@ -764,7 +751,10 @@ class ComponentGen {
           }
           visit(n.children, d + 1);
         } else if (n.kind === 'if') n.branches.forEach((b) => visit(b.body, d + 1));
-        else if (n.kind === 'for') visit(n.body, d + 1);
+        else if (n.kind === 'each') {
+          visit(n.body, d + 1);
+          if (n.inverse) visit(n.inverse, d + 1);
+        }
         else if (n.kind === 'loading' || n.kind === 'errored') {
           visit(n.body, d + 1);
           visit(n.fallback, d + 1);
@@ -798,46 +788,65 @@ class ComponentGen {
       }
     }
     const parts: string[] = [];
+    /** Lowers an attribute value to template syntax: `"text"`, `{{expr}}` or `"text {{expr}}"`. */
+    const attrValue = (value: Attr['value'], suffix = ''): string => {
+      if (value.kind === 'bool') return suffix ? JSON.stringify(suffix.trim()) : '';
+      if (value.kind === 'string') return JSON.stringify(value.text + suffix).replace(/\{\{/g, '\\{{');
+      if (value.kind === 'expr' && !suffix) {
+        const v = this.value(value.expr, ctx);
+        merge(out, { tpl: '', pending: v.pending, errors: v.errors });
+        return `{{${v.mustache}}}`;
+      }
+      const items = value.kind === 'expr' ? [value.expr] : value.parts;
+      let text = '';
+      for (const p of items) {
+        if (typeof p === 'string') {
+          text += p.replace(/"/g, '&quot;').replace(/\{\{/g, '\\{{');
+          continue;
+        }
+        const v = this.value(p, ctx);
+        merge(out, { tpl: '', pending: v.pending, errors: v.errors });
+        text += `{{${v.mustache}}}`;
+      }
+      return `"${text}${suffix}"`;
+    };
     for (const attr of node.attrs) {
       if (attr.name === '...attributes') {
         parts.push('...attributes');
         if (!isComponent) this.elementType ??= node.tag.toLowerCase();
         continue;
       }
-      const isEvent = /^on[A-Z]/.test(attr.name);
-      const asArg = isComponent && !/^(class|id|style|role|aria-.*|data-.*)$/.test(attr.name);
-      if (!isComponent && isEvent) {
-        if (attr.value.kind !== 'expr') {
-          this.report('HANDLER_VALUE', `\`${attr.name}\` takes a function, e.g. \`${attr.name}={() => …}\``, attr.span.start, attr.span.end);
+      if (attr.name.startsWith('@')) {
+        if (!isComponent) {
+          this.report('ARG_ON_ELEMENT', `\`${attr.name}\` is a component argument, but \`<${node.tag}>\` is an HTML element`, attr.span.start, attr.span.end);
           continue;
         }
-        const v = this.value(attr.value.expr, ctx);
-        merge(out, { tpl: '', pending: v.pending, errors: v.errors });
-        const on = this.m.use('@ember/modifier', 'on');
-        this.templateScope.add(on);
-        const event = attr.name.slice(2).toLowerCase();
-        parts.push(`{{${on} ${JSON.stringify(event)} ${v.sub}}}`);
+        parts.push(attr.value.kind === 'bool' ? `${attr.name}={{true}}` : `${attr.name}=${attrValue(attr.value)}`);
         continue;
       }
-      const name = asArg ? `@${attr.name}` : attr.name;
+      if (/^on[A-Z]/.test(attr.name) && !isComponent) {
+        const event = attr.name.slice(2).toLowerCase();
+        this.report('EVENT_ATTRIBUTE', `listen to events with a modifier: \`{on "${event}" handler}\``, attr.span.start, attr.span.end);
+        continue;
+      }
       if (scope && attr.name === 'class') {
         scoped = true;
-        if (attr.value.kind === 'string') parts.push(`class=${JSON.stringify(`${attr.value.text} ${scope}`)}`);
-        else if (attr.value.kind === 'bool') parts.push(`class="${scope}"`);
-        else {
-          const v = this.value(attr.value.expr, ctx);
-          merge(out, { tpl: '', pending: v.pending, errors: v.errors });
-          parts.push(`class="{{${v.mustache}}} ${scope}"`);
-        }
+        parts.push(`class=${attrValue(attr.value, ` ${scope}`)}`);
         continue;
       }
-      if (attr.value.kind === 'bool') parts.push(asArg ? `${name}={{true}}` : name);
-      else if (attr.value.kind === 'string') parts.push(`${name}=${JSON.stringify(attr.value.text).replace(/\{\{/g, '\\{{')}`);
-      else {
-        const v = this.value(attr.value.expr, ctx);
-        merge(out, { tpl: '', pending: v.pending, errors: v.errors });
-        parts.push(`${name}={{${v.mustache}}}`);
+      const v = attrValue(attr.value);
+      parts.push(v ? `${attr.name}=${v}` : attr.name);
+    }
+    for (const mod of node.modifiers) {
+      if (isComponent) {
+        this.report('MODIFIER_ON_COMPONENT', 'pass a callback argument instead, e.g. `@onClick={…}`; modifiers go on HTML elements', mod.span.start, mod.span.end);
+        continue;
       }
+      const v = this.value(mod.handler, ctx);
+      merge(out, { tpl: '', pending: v.pending, errors: v.errors });
+      const on = this.m.use('@ember/modifier', 'on');
+      this.templateScope.add(on);
+      parts.push(`{{${on} ${JSON.stringify(mod.event)} ${v.sub}}}`);
     }
     if (scope && !scoped) parts.push(`class="${scope}"`);
     const open = `<${node.tag}${parts.length ? ' ' + parts.join(' ') : ''}`;
@@ -861,7 +870,7 @@ class ComponentGen {
    * Lowers an expression used in the view. Returns it as a mustache body
    * (`this.x`, `this.__e1 item`) and as a sub-expression (`this.x`, `(this.__e1 item)`).
    */
-  value(e: Src, ctx: ViewCtx, use: 'value' | 'cond' = 'value'): { mustache: string; sub: string; pending: Map<string, Read>; errors: Map<string, Read> } {
+  value(e: Src, ctx: ViewCtx, use: 'value' | 'cond' | 'not' = 'value'): { mustache: string; sub: string; pending: Map<string, Read>; errors: Map<string, Read> } {
     const w = this.walk(e, { mode: 'expr', imperative: false, resolve: this.resolve, report: this.report, context: 'the view' });
     this.usesStore ||= w.usesStore;
     const pending = new Map<string, Read>();
@@ -889,7 +898,7 @@ class ComponentGen {
       }
     }
 
-    const code = use === 'cond' ? `!!(${w.code})` : w.code;
+    const code = use === 'cond' ? `!!(${w.code})` : use === 'not' ? `!(${w.code})` : w.code;
     const locals = ctx.locals.filter((l) => w.locals.has(l));
     const id = `__e${++this.counter}`;
     while (ast?.type?.startsWith('TS')) ast = ast.expression;
@@ -915,6 +924,9 @@ class ComponentGen {
       n = n.object;
     }
     if (n.type !== 'Identifier') return null;
+    if (n.name.startsWith('\u00aa')) {
+      return this.resolve('@' + n.name.slice(1)) ? ['@' + n.name.slice(1), ...segs].join('.') : null;
+    }
     const b = this.resolve(n.name);
     if (!b) return null;
     switch (b.kind) {
@@ -923,10 +935,6 @@ class ComponentGen {
       case 'await':
       case 'action':
         return ['this', n.name, ...segs].join('.');
-      case 'props':
-        if (segs.length === 0) return null;
-        if (segs[0] === 'children') return null;
-        return '@' + segs.join('.');
       case 'local':
         return [n.name, ...segs].join('.');
       case 'module':
@@ -946,7 +954,9 @@ class ComponentGen {
     const lines: string[] = [];
     const blocks = this.usesChildren ? '\n  Blocks: { default: [] };' : '';
     const element = this.elementType ? `\n  Element: HTMLElementTagNameMap[${JSON.stringify(this.elementType)}];` : '';
-    const args = c.propsType ?? (c.propsName ? 'Record<string, unknown>' : '{}');
+    const args = c.args.length
+      ? `{ ${c.args.map((a) => `${a.name}${a.optional ? '?' : ''}: ${a.type ?? 'unknown'}`).join('; ')} }`
+      : '{}';
     lines.push(`interface ${sigName} {\n  Args: ${args};${blocks}${element}\n}`);
     lines.push('');
     const exp = gts && c.exported ? (c.isDefault ? 'export default ' : 'export ') : '';
@@ -1020,7 +1030,10 @@ function indent(text: string, pad: string): string {
 }
 
 function tidyTemplate(tpl: string): string {
-  return tpl.trim();
+  const lines = tpl.replace(/^\s*\n/, '').replace(/\s+$/, '').split('\n');
+  const indents = lines.filter((l) => l.trim()).map((l) => /^[ \t]*/.exec(l)![0].length);
+  const min = indents.length ? Math.min(...indents) : 0;
+  return lines.map((l) => l.slice(Math.min(min, /^[ \t]*/.exec(l)![0].length))).join('\n').trim();
 }
 
 export { RESERVED };

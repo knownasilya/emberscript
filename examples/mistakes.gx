@@ -9,12 +9,14 @@ export default component Mistakes() {
   a = b + 1 // ✗ a and b depend on each other
   b = a + 1
 
-  <div>
-    {/* ✗ only sources can be written */}
-    <button onClick={() => { double := 4 }}>Write an equation</button>
-    {/* ✗ sources are written with := */}
-    <button onClick={() => { count += 1 }}>Use +=</button>
-    {/* ✗ user is loading and can fail: it needs boundaries */}
-    <p>Hello {user.name}</p>
-  </div>
+  <template>
+    <div>
+      {!-- ✗ only sources can be written --}
+      <button {on "click" () => { double := 4 }}>Write an equation</button>
+      {!-- ✗ sources are written with := --}
+      <button {on "click" () => { count += 1 }}>Use +=</button>
+      {!-- ✗ user is loading and can fail: it needs boundaries --}
+      <p>Hello {user.name}</p>
+    </div>
+  </template>
 }
