@@ -1,0 +1,62 @@
+/**
+ * Compiles a `.gx` source twice: to `.gts` (shown to the user) and to the
+ * `runtime` target (plain JavaScript whose templates are compiled in the
+ * browser), then evaluates the latter against a fixed module map.
+ */
+import { compile, type Diagnostic } from '@emberscript/compiler';
+import Component from '@glimmer/component';
+import * as tracking from '@glimmer/tracking';
+import * as modifier from '@ember/modifier';
+import * as helper from '@ember/helper';
+import * as templateRuntime from '@ember/template-compiler/runtime';
+import * as emberscriptRuntime from '@emberscript/runtime';
+import * as jsonApi from '@warp-drive/utilities/json-api';
+import * as reactive from '@warp-drive/core/reactive';
+
+const MODULES: Record<string, unknown> = {
+  '@glimmer/component': { default: Component },
+  '@glimmer/tracking': tracking,
+  '@ember/modifier': modifier,
+  '@ember/helper': helper,
+  '@ember/template-compiler/runtime': templateRuntime,
+  '@emberscript/runtime': emberscriptRuntime,
+  '@warp-drive/utilities/json-api': jsonApi,
+  '@warp-drive/core/reactive': reactive,
+};
+
+export const AVAILABLE_MODULES = Object.keys(MODULES).filter((m) => !m.startsWith('@emberscript') && !m.includes('template-compiler'));
+
+export interface RunResult {
+  diagnostics: Diagnostic[];
+  gts: string;
+  js: string;
+  component: unknown;
+  error: string | null;
+}
+
+export function runGx(source: string): RunResult {
+  const gts = compile(source, { target: 'gts', filename: 'playground.gx' });
+  const result: RunResult = { diagnostics: gts.diagnostics, gts: gts.code, js: '', component: null, error: null };
+  if (!gts.ok) return result;
+  const rt = compile(source, { target: 'runtime', filename: 'playground.gx' });
+  result.js = rt.code;
+  if (!rt.ok) {
+    result.diagnostics = rt.diagnostics;
+    return result;
+  }
+  const exports: Record<string, unknown> = {};
+  const require = (name: string) => {
+    if (name in MODULES) return MODULES[name];
+    throw new Error(`The playground can't import \`${name}\`. Available modules: ${AVAILABLE_MODULES.join(', ')}`);
+  };
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    new Function('__require', '__exports', rt.code)(require, exports);
+  } catch (e) {
+    result.error = e instanceof Error ? e.message : String(e);
+    return result;
+  }
+  result.component = exports.default ?? Object.values(exports).find((v) => typeof v === 'function') ?? null;
+  if (!result.component) result.error = 'Nothing to render: add `export default component App() { … }`';
+  return result;
+}

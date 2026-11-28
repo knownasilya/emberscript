@@ -1,0 +1,30 @@
+// Components take props and children. Props are read-only: a child changes
+// its parent's state by calling a callback the parent passed down.
+component Card(props: { title: string }) {
+  <div class="card">
+    <h3>{props.title}</h3>
+    {props.children}
+  </div>
+}
+
+component Stepper(props: { value: number; onChange: (n: number) => void }) {
+  <span class="stepper">
+    <button onClick={() => props.onChange(props.value - 1)}>−</button>
+    <b>{props.value}</b>
+    <button onClick={() => props.onChange(props.value + 1)}>+</button>
+  </span>
+}
+
+fn describe(area: number): string => area > 20 ? 'roomy' : area > 8 ? 'cozy' : 'snug'
+
+export default component App() {
+  source width := 3
+  source height := 4
+  area = width * height
+
+  <Card title="Rectangle">
+    <p>Width <Stepper value={width} onChange={(n: number) => { width := n }} /></p>
+    <p>Height <Stepper value={height} onChange={(n: number) => { height := n }} /></p>
+    <p>Area: {area} ({describe(area)})</p>
+  </Card>
+}

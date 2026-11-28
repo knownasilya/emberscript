@@ -1,0 +1,289 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from '@babel/parser';
+import { describe, expect, it } from 'vitest';
+import { compile, parseModule, stripTypes } from '../src/index.js';
+
+const EXAMPLES = join(import.meta.dirname, '../../../examples');
+
+function codes(source: string): string[] {
+  return compile(source).diagnostics.map((d) => d.code);
+}
+
+function gts(source: string): string {
+  const r = compile(source);
+  expect(r.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+  return r.code;
+}
+
+/** Wraps markup and members in a component. */
+const comp = (body: string, head = '') => `${head}\nexport default component App(props: { id: string; onSave: () => void }) {\n${body}\n}\n`;
+
+describe('examples', () => {
+  for (const file of readdirSync(EXAMPLES).filter((f) => f.endsWith('.gx'))) {
+    const source = readFileSync(join(EXAMPLES, file), 'utf8');
+    if (file === 'mistakes.gx') {
+      it('mistakes.gx is refused for each marked line', () => {
+        expect(codes(source).sort()).toEqual(
+          ['ASSIGNMENT_OPERATOR', 'ASYNC_OUTSIDE_LOADING_BOUNDARY', 'CYCLE', 'UNHANDLED_FAILURE', 'WRITE_TO_NON_SOURCE'].sort(),
+        );
+      });
+      continue;
+    }
+    it(`${file} compiles to both targets without problems`, () => {
+      for (const target of ['gts', 'runtime'] as const) {
+        const r = compile(source, { target });
+        expect(r.diagnostics).toEqual([]);
+        expect(r.code.length).toBeGreaterThan(0);
+      }
+    });
+    it(`${file} runtime output is plain JavaScript`, () => {
+      const { code } = compile(source, { target: 'runtime' });
+      expect(() => parse(code, { sourceType: 'script', allowReturnOutsideFunction: true })).not.toThrow();
+      expect(code).not.toMatch(/^import /m);
+      expect(code).not.toMatch(/@tracked|@cached|@service/);
+    });
+  }
+});
+
+describe('parsing', () => {
+  it('reads every member kind and the view', () => {
+    const mod = parseModule(`
+      import pure { fmt } from './fmt.js'
+      type T = { a: number }
+      fn twice(n: number): number => n * 2
+      export default component App(props: { id: string }) {
+        source count: number := 0
+        double = count * 2
+        user = await request(findRecord('user', props.id)) catch (e) => null
+        action inc(by: number) { count := count + by }
+        effect (count) { console.log(count) }
+        <div>{count}</div>
+      }
+    `);
+    const kinds = mod.items.map((i) => i.kind);
+    expect(kinds).toEqual(['import', 'raw', 'fn', 'component']);
+    const c = mod.items[3];
+    if (c.kind !== 'component') throw new Error();
+    expect(c.propsName).toBe('props');
+    expect(c.propsType).toBe('{ id: string }');
+    expect(c.members.map((m) => m.kind)).toEqual(['source', 'equation', 'await', 'action', 'effect']);
+    const aw = c.members[2];
+    if (aw.kind !== 'await') throw new Error();
+    expect(aw.expr.text).toBe("request(findRecord('user', props.id))");
+    expect(aw.catchParam).toBe('e');
+    expect(aw.catchExpr?.text).toBe('null');
+    expect(c.view[0]).toMatchObject({ kind: 'element', tag: 'div' });
+  });
+
+  it('continues an equation onto following lines', () => {
+    const mod = parseModule(comp(`  source xs := [1, 2, 3]\n  evens = xs\n    .filter((x) => x % 2 === 0)\n    .map((x) => x * 10)\n  <p>{evens.length}</p>`));
+    const c = mod.items[0];
+    if (c.kind !== 'component') throw new Error();
+    expect(c.members[1]).toMatchObject({ kind: 'equation', name: 'evens' });
+    expect((c.members[1] as { expr: { text: string } }).expr.text).toContain('.map((x) => x * 10)');
+  });
+
+  it('parses control flow blocks', () => {
+    const mod = parseModule(
+      comp(`  source xs := [1]\n  <ul>
+        {if xs.length > 1 { <li>many</li> } else if xs.length { <li>one</li> } else { <li>none</li> }}
+        {for x, i in xs key x { <li>{i}: {x}</li> }}
+        {loading fallback { <p>…</p> } { <p>ok</p> }}
+        {errored fallback(err) { <p>{err.message}</p> } { <p>ok</p> }}
+      </ul>`),
+    );
+    const c = mod.items[0];
+    if (c.kind !== 'component') throw new Error();
+    const ul = c.view[0];
+    if (ul.kind !== 'element') throw new Error();
+    const blocks = ul.children.filter((n) => n.kind !== 'text');
+    expect(blocks.map((b) => b.kind)).toEqual(['if', 'for', 'loading', 'errored']);
+    expect(blocks[0]).toMatchObject({ branches: [{ cond: { text: 'xs.length > 1' } }, { cond: { text: 'xs.length' } }, { cond: null }] });
+    expect(blocks[1]).toMatchObject({ item: 'x', index: 'i', list: { text: 'xs' }, key: { text: 'x' } });
+    expect(blocks[3]).toMatchObject({ param: 'err' });
+  });
+
+  it('reports mismatched tags with their position', () => {
+    const r = compile(comp('  <div><span></div>'));
+    expect(r.diagnostics[0]).toMatchObject({ code: 'MISMATCHED_TAG', line: 3 });
+  });
+
+  it('refuses a top-level write with a hint', () => {
+    expect(codes(comp('  count := 1\n  <p />'))).toEqual(['WRITE_OUTSIDE_ACTION']);
+  });
+});
+
+describe('checks', () => {
+  const cases: [string, string, string?][] = [
+    ['WRITE_TO_NON_SOURCE', '  source a := 1\n  b = a + 1\n  <button onClick={() => { b := 2 }} />'],
+    ['WRITE_TO_NON_SOURCE', '  source a := 1\n  action f() { f := 1 }\n  <p />'],
+    ['WRITE_TO_PROP', '  <button onClick={() => { props.id := "x" }} />'],
+    ['WRITE_OUTSIDE_ACTION', '  source a := 1\n  b = (a := 2)\n  <p />'],
+    ['MEMBER_WRITE', '  source a := { x: 1 }\n  <button onClick={() => { a.x := 2 }} />'],
+    ['ASSIGNMENT_OPERATOR', '  source a := 1\n  <button onClick={() => { a = 2 }} />'],
+    ['ASSIGNMENT_OPERATOR', '  source a := 1\n  <button onClick={() => { a++ }} />'],
+    ['IO_IN_DERIVATION', '  x = load()\n  <p>{x}</p>', "import { load } from './api.js'"],
+    ['IO_IN_DERIVATION', '  x = fetch("/x")\n  <p>{x}</p>'],
+    ['IO_IN_DERIVATION', '  action go() {}\n  x = go()\n  <p>{x}</p>'],
+    ['IO_IN_DERIVATION', '  <p>{request(findRecord("user", "1"))}</p>', "import { findRecord } from '@warp-drive/utilities/json-api'"],
+    ['AWAIT_IN_EXPRESSION', '  x = 1 + await load()\n  <p>{x}</p>', "import { load } from './api.js'"],
+    ['AWAIT_TARGET', '  x = await 5\n  <p />'],
+    ['CYCLE', '  a = b\n  b = c\n  c = a\n  <p />'],
+    ['UNKNOWN_NAME', '  <p>{nope}</p>'],
+    ['UNKNOWN_COMPONENT', '  <Nope />'],
+    ['THIS', '  x = this.y\n  <p />'],
+    ['REFRESH_TARGET', '  source a := 1\n  <button onClick={() => refresh(a)} />'],
+    ['RESERVED_NAME', '  source store := 1\n  <p />'],
+    ['DUPLICATE_NAME', '  source a := 1\n  a = 2\n  <p />'],
+    ['CHILDREN_OUTSIDE_VIEW', '  x = props.children\n  <p />'],
+    ['TYPE_AS_VALUE', '  x = T\n  <p />', "import type { T } from './t.js'"],
+    ['KEY_SYNTAX', '  source xs := [1]\n  <ul>{for x in xs key 5 { <li /> }}</ul>'],
+    ['SYNTAX', '  x = 1 +* 2\n  <p />'],
+  ];
+  for (const [code, body, head] of cases) {
+    it(`${code}: ${body.split('\n').slice(-1)[0].trim()}`, () => {
+      expect(codes(comp(body, head))).toContain(code);
+    });
+  }
+
+  describe('async boundaries', () => {
+    const head = "import { findRecord } from '@warp-drive/utilities/json-api'";
+    const load = '  user = await request(findRecord("user", props.id))\n';
+
+    it('requires a loading and an errored boundary around a read', () => {
+      expect(codes(comp(`${load}  <p>{user.name}</p>`, head)).sort()).toEqual(['ASYNC_OUTSIDE_LOADING_BOUNDARY', 'UNHANDLED_FAILURE']);
+    });
+
+    it('accepts a read inside both boundaries, in either order', () => {
+      expect(codes(comp(`${load}  <div>{errored fallback(e) { <p>{e.message}</p> } { {loading fallback { <p>…</p> } { <p>{user.name}</p> }} }}</div>`, head))).toEqual([]);
+      expect(codes(comp(`${load}  <div>{loading fallback { <p>…</p> } { {errored fallback { <p>x</p> } { <p>{user.name}</p> }} }}</div>`, head))).toEqual([]);
+    });
+
+    it('follows equations that depend on async values', () => {
+      expect(codes(comp(`${load}  name = user.name.toUpperCase()\n  <p>{name}</p>`, head))).toContain('ASYNC_OUTSIDE_LOADING_BOUNDARY');
+    });
+
+    it('treats `catch` as handling the failure, but not the loading', () => {
+      const c = codes(comp(`  user = await request(findRecord("user", props.id)) catch (e) => null\n  <p>{user?.name}</p>`, head));
+      expect(c).toEqual(['ASYNC_OUTSIDE_LOADING_BOUNDARY']);
+    });
+
+    it('does not count reads inside event handlers', () => {
+      expect(codes(comp(`${load}  <button onClick={() => console.log(user.name)}>x</button>`, head))).toEqual([]);
+    });
+
+    it('does not let a fallback cover itself', () => {
+      expect(codes(comp(`${load}  <div>{errored fallback { <p>{user.name}</p> } { <p /> }}</div>`, head))).toContain('UNHANDLED_FAILURE');
+    });
+
+    it('waits for upstream async values before starting a dependent request', () => {
+      const code = gts(
+        comp(`${load}  posts = await request(query("post", { author: user.id }))\n  <div>{errored fallback { <p /> } { {loading fallback { <p /> } { <p>{posts.length}</p> }} }}</div>`, `${head.replace('findRecord', 'findRecord, query')}`),
+      );
+      expect(code).toContain('__when([this.__user_s], () =>');
+      expect(code).toMatch(/__anyPending\(this\.__(posts|user)_s, this\.__(posts|user)_s\)/);
+    });
+  });
+});
+
+describe('code generation (.gts)', () => {
+  it('lowers sources, equations and handlers to idiomatic Glimmer', () => {
+    const code = gts(comp('  source count: number := 0\n  double = count * 2\n  <button onClick={() => { count := count + 1 }}>{double}</button>'));
+    expect(code).toContain('@tracked count: number = 0;');
+    expect(code).toContain('@cached get double() {\n    return this.count * 2;');
+    expect(code).toContain('__e1 = () => { this.count = this.count + 1 };');
+    expect(code).toContain('<button {{on "click" this.__e1}}>{{this.double}}</button>');
+    expect(code).toMatch(/import \{ on \} from '@ember\/modifier';/);
+  });
+
+  it('maps props to @args and component attributes to arguments', () => {
+    const code = gts(`
+      component Child(props: { label: string; onPick: (v: string) => void }) {
+        <button class="c" onClick={() => props.onPick(props.label)}>{props.label}</button>
+      }
+      export default component App() {
+        source picked := ''
+        <Child label="Hi" class="x" onPick={(v: string) => { picked := v }} />
+      }
+    `);
+    expect(code).toContain('{{@label}}');
+    expect(code).toContain('this.args.onPick(this.args.label)');
+    expect(code).toContain('<Child @label="Hi" class="x" @onPick={{this.__e1}} />');
+  });
+
+  it('renders children with yield and declares the block', () => {
+    const code = gts('export default component Card(props: { title: string }) {\n  <div>{props.children}</div>\n}');
+    expect(code).toContain('<div>{{yield}}</div>');
+    expect(code).toContain('Blocks: { default: [] };');
+  });
+
+  it('passes loop locals to helpers', () => {
+    const code = gts(comp("  source xs := [{ id: 1, n: 'a' }]\n  <ul>{for x in xs key x.id { <li class={x.n === 'a' ? 'on' : ''}>{x.n}</li> }}</ul>"));
+    expect(code).toContain('{{#each this.xs key="id" as |x|}}');
+    expect(code).toContain('<li class={{this.__e1 x}}>{{x.n}}</li>');
+    expect(code).toContain('__e1 = (x: any) => x.n === \'a\' ? \'on\' : \'\';');
+  });
+
+  it('uses JavaScript truthiness for if', () => {
+    const code = gts(comp('  source xs := []\n  <div>{if xs { <p>yes</p> }}</div>'));
+    expect(code).toContain('{{#if (truthy this.xs)}}');
+  });
+
+  it('emits string literals as template literals', () => {
+    const code = gts(comp('  <p title={"a"}>a {"{{"} b</p>'));
+    expect(code).toContain('<p title={{"a"}}>a {{"{{"}} b</p>');
+  });
+
+  it('lowers an await on request() to a store request with reload support', () => {
+    const code = gts(comp('  user = await request(findRecord("user", props.id))\n  <button onClick={() => refresh(user)}>r</button>', "import { findRecord } from '@warp-drive/utilities/json-api'"));
+    expect(code).toContain('@service declare store: Store;');
+    expect(code).toContain('__request(this.store, this.__user_v, findRecord("user", this.args.id))');
+    expect(code).toContain('__refresh_user = () => {');
+    expect(code).toContain('__e1 = () => this.__refresh_user();');
+  });
+
+  it('lowers mutations to runtime helpers that take the store', () => {
+    const code = gts(comp('  action add() {\n    await create("todo", { title: "x" })\n  }\n  <button onClick={() => add()}>+</button>'));
+    expect(code).toContain('add = async () => {');
+    expect(code).toContain('await __create(this.store, "todo", { title: "x" })');
+    expect(code).toMatch(/create as __create/);
+  });
+
+  it('keeps module-level functions and constants', () => {
+    const code = gts('const LIMIT = 3\nfn clamp(n: number): number => Math.min(n, LIMIT)\nexport default component A() {\n  source n := 5\n  <p>{clamp(n)}</p>\n}');
+    expect(code).toContain('function clamp(n: number): number {\n  return Math.min(n, LIMIT);\n}');
+    expect(code).toContain('const LIMIT = 3;');
+  });
+
+  it('refuses I/O inside a pure function', () => {
+    expect(codes('fn f() => fetch("/x")\nexport default component A() { <p /> }')).toContain('IO_IN_DERIVATION');
+  });
+});
+
+describe('code generation (runtime)', () => {
+  it('uses runtime cells and the runtime template compiler', () => {
+    const { code } = compile(comp('  source count: number := 0\n  <p>{count}</p>'), { target: 'runtime' });
+    expect(code).toContain('__s_count = __cell(0);');
+    expect(code).toContain('__template("<p>{{this.count}}</p>"');
+    expect(code).toContain('__exports.default = App;');
+    expect(code).not.toContain(': number');
+  });
+});
+
+describe('stripTypes', () => {
+  it('removes annotations, casts, type declarations and type-only imports', () => {
+    const out = stripTypes(
+      [
+        "import type { A } from './a';",
+        'type B = { x: number };',
+        'interface C { y: string }',
+        'const f = <T,>(a: T, b?: number): T => (a as T)!;',
+        'class K<T> extends Base<T> { declare z: number; w: string = "w"; m(x: T): void {} }',
+        'const n = g<string>(1) satisfies unknown;',
+      ].join('\n'),
+    );
+    expect(() => parse(out, { sourceType: 'module' })).not.toThrow();
+    expect(out).not.toMatch(/\btype\b|interface|: number|: string|: T|as T|satisfies|declare/);
+  });
+});

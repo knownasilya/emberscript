@@ -1,0 +1,58 @@
+// Mutations: `create`, `save` and `destroy` go through the store, and
+// `refresh(todos)` re-runs the query while the old list stays on screen.
+import { query } from '@warp-drive/utilities/json-api'
+
+type Todo = { id: string; title: string; done: boolean }
+
+export default component Todos() {
+  source draft := ''
+  source showDone := true
+  todos: Todo[] = await request(query('todo', {}))
+  visible = showDone ? todos : todos.filter((t) => !t.done)
+  remaining = todos.filter((t) => !t.done).length
+
+  action add() {
+    const title = draft.trim()
+    if (!title) return
+    draft := ''
+    await create('todo', { title, done: false })
+    refresh(todos)
+  }
+
+  action toggle(todo: Todo) {
+    await save(todo, { done: !todo.done })
+  }
+
+  action remove(todo: Todo) {
+    await destroy(todo)
+    refresh(todos)
+  }
+
+  <section class="todos">
+    <form onSubmit={(e: Event) => { e.preventDefault(); add() }}>
+      <input placeholder="What needs doing?" value={draft} onInput={(e: Event) => { draft := (e.target as HTMLInputElement).value }} />
+      <button type="submit">Add</button>
+    </form>
+    <label class="muted">
+      <input type="checkbox" checked={showDone} onChange={() => { showDone := !showDone }} />
+      Show finished
+    </label>
+    {errored fallback(e) {
+      <p class="error">{e.message}</p>
+      <button onClick={() => refresh(todos)}>Retry</button>
+    } {
+      {loading fallback { <p class="muted">Loading todos…</p> } {
+        <ul>
+          {for todo in visible key todo.id {
+            <li class={todo.done ? 'done' : ''}>
+              <input type="checkbox" checked={todo.done} onChange={() => toggle(todo)} />
+              <span>{todo.title}</span>
+              <button class="link" title="Delete" onClick={() => remove(todo)}>✕</button>
+            </li>
+          }}
+        </ul>
+        <p class="muted">{remaining} left</p>
+      }}
+    }}
+  </section>
+}

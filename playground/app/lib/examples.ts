@@ -1,0 +1,21 @@
+import counter from '../../../examples/counter.gx?raw';
+import components from '../../../examples/components.gx?raw';
+import profile from '../../../examples/profile.gx?raw';
+import todos from '../../../examples/todos.gx?raw';
+import clock from '../../../examples/clock.gx?raw';
+import mistakes from '../../../examples/mistakes.gx?raw';
+
+export interface Example {
+  id: string;
+  title: string;
+  source: string;
+}
+
+export const EXAMPLES: Example[] = [
+  { id: 'counter', title: 'Counter: sources and equations', source: counter },
+  { id: 'components', title: 'Components, props and children', source: components },
+  { id: 'profile', title: 'Loading data with WarpDrive', source: profile },
+  { id: 'todos', title: 'Todos: create, save, destroy', source: todos },
+  { id: 'clock', title: 'Effects', source: clock },
+  { id: 'mistakes', title: 'What the checker refuses', source: mistakes },
+];

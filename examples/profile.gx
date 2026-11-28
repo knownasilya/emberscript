@@ -1,0 +1,39 @@
+// Loading data with WarpDrive. `user` is requested whenever `userId` changes,
+// and `posts` waits for `user` because its query reads `user.id`.
+// Try the mock API panel: raise the latency, or make the next request fail.
+import { findRecord, query } from '@warp-drive/utilities/json-api'
+
+type User = { id: string; name: string; email: string; role: string }
+type Post = { id: string; title: string; body: string }
+
+export default component Profile() {
+  source userId: string := '1'
+  user: User = await request(findRecord('user', userId))
+  posts: Post[] = await request(query('post', { author: user.id }))
+  postCount = posts.length
+
+  <main class="profile">
+    <nav class="tabs">
+      {for id in ['1', '2', '3', '4'] {
+        <button class={id === userId ? 'active' : ''} onClick={() => { userId := id }}>User {id}</button>
+      }}
+    </nav>
+    {errored fallback(e) {
+      <p class="error">{e.message}</p>
+      <button onClick={() => refresh(user)}>Try again</button>
+    } {
+      {loading fallback { <p class="muted">Loading user {userId}…</p> } {
+        <h2>{user.name}</h2>
+        <p class="muted">{user.email} · {user.role}</p>
+        <h3>Posts ({postCount})</h3>
+        {for post in posts key post.id {
+          <article>
+            <h4>{post.title}</h4>
+            <p>{post.body}</p>
+          </article>
+        }}
+        <button onClick={() => refresh(posts)}>Reload posts</button>
+      }}
+    }}
+  </main>
+}

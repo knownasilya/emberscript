@@ -1,0 +1,20 @@
+// Renders the examples as compiled ahead of time by `gx compile` (the `.gts`
+// target), as a check that the build-time output works in a real Ember app.
+// `npm run compile-examples` regenerates app/compiled/.
+import Counter from 'playground/compiled/counter';
+import Components from 'playground/compiled/components';
+import Profile from 'playground/compiled/profile';
+import Todos from 'playground/compiled/todos';
+import Clock from 'playground/compiled/clock';
+
+<template>
+  <div class="compiled-page preview-surface">
+    <h1>Compiled ahead of time</h1>
+    <p class="muted">These components were compiled from <code>examples/*.gx</code> to <code>.gts</code> by <code>gx compile</code> and built by Vite like any other component.</p>
+    <section data-example="counter"><h2>Counter</h2><Counter /></section>
+    <section data-example="components"><h2>Components</h2><Components /></section>
+    <section data-example="profile"><h2>Profile</h2><Profile /></section>
+    <section data-example="todos"><h2>Todos</h2><Todos /></section>
+    <section data-example="clock"><h2>Clock</h2><Clock /></section>
+  </div>
+</template>

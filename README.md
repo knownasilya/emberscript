@@ -1,0 +1,390 @@
+# EmberScript
+
+**Reactive UI as a language, compiled to Ember.** EmberScript is a small language for Ember components. Its `.gx` files state their reactivity rules outright, and a checker enforces them before the code runs. The compiler turns each file into an ordinary `.gts` component: Glimmer autotracking for state, and [WarpDrive](https://github.com/warp-drive-data/warp-drive) for data.
+
+It is modelled on [ReactiveScript](https://github.com/solidjs/reactivescript), which does the same thing for Solid. EmberScript keeps that idea and maps it onto Ember's signals (`@tracked`, `@cached`) and WarpDrive's requests.
+
+```gx
+import { findRecord } from '@warp-drive/utilities/json-api'
+
+type User = { id: string; name: string }
+
+export default component Profile(props: { id: string }) {
+  source editing := false                          // state you write
+  user: User = await request(findRecord('user', props.id))   // data you load
+  initials = user.name.split(' ').map((w) => w[0]).join('')  // always true
+
+  <section>
+    {errored fallback(e) { <p>Couldn't load: {e.message}</p> } {
+      {loading fallback { <p>Loading…</p> } {
+        <h2>{initials} · {user.name}</h2>
+        <button onClick={() => { editing := !editing }}>Edit</button>
+        <button onClick={() => refresh(user)}>Reload</button>
+      }}
+    }}
+  </section>
+}
+```
+
+Mistakes are refused at compile time. This is `gx check` on [`examples/mistakes.gx`](examples/mistakes.gx):
+
+```
+examples/mistakes.gx:9:3: error CYCLE `a` depends on itself: a → b → a
+examples/mistakes.gx:14:30: error WRITE_TO_NON_SOURCE `double` is an equation: only sources are written
+examples/mistakes.gx:16:30: error ASSIGNMENT_OPERATOR `+=` can't write `count`: write sources with `:=`, e.g. `count := …`
+examples/mistakes.gx:18:15: error ASYNC_OUTSIDE_LOADING_BOUNDARY `user` is loading on first render: wrap this part of the view in `{loading fallback { … } { … }}`
+examples/mistakes.gx:18:15: error UNHANDLED_FAILURE `user` can fail: wrap this part of the view in `{errored fallback(e) { … } { … }}`, or add `catch (e) => …` to the `await`
+```
+
+> **Status:** experimental (0.1). The language and its output may change.
+
+## Contents
+
+- [The idea](#the-idea)
+- [Getting started](#getting-started)
+- [Language reference](#language-reference)
+- [What the checker enforces](#what-the-checker-enforces)
+- [How it compiles](#how-it-compiles)
+- [Playground](#playground)
+- [Repository layout](#repository-layout)
+- [Limitations and roadmap](#limitations-and-roadmap)
+
+## The idea
+
+In Ember you already work with signals. `@tracked` fields are sources, getters (`@cached` or not) are derivations, and actions write sources. WarpDrive adds requests, whose state (pending, fulfilled or rejected) is reactive too. These rules mostly live in convention and code review:
+
+- **Write only sources.** Writing to a getter, an argument or a cached request is a bug.
+- **Derive, don't sync.** A derived value should be an expression that is always true, not a field you keep up to date.
+- **No side effects while rendering.** Loading and saving happen in actions, or in requests the template reads.
+- **Handle async in the template.** Anything that reads loading data has to account for both the pending and the failed state.
+
+EmberScript makes these rules part of the language. **Sources** are written with `:=`, only in actions and event handlers. **Equations** (`x = …`) are always true, and the compiler refuses to write them. **Async data** is declared with `x = await request(…)`. The checker then follows every read of `x`, including reads through equations that depend on it, and requires each to sit under a `loading` boundary and an `errored` boundary (or a `catch`).
+
+The output is plain Ember, with no new runtime model. A source becomes a `@tracked` field, an equation becomes a `@cached` getter, an `await` becomes a WarpDrive request with `getRequestState`, and the view becomes a `<template>`. You can read the output, commit it, and mix compiled components with hand-written ones.
+
+## Getting started
+
+Requirements: Node 20.19 or later, and an Ember app built with Vite (Embroider) that has a WarpDrive store registered as `service:store`.
+
+```bash
+npm install -D @emberscript/compiler
+```
+
+```bash
+npm install @emberscript/runtime
+```
+
+Compile `.gx` files to `.gts` next to them, or into another directory:
+
+```bash
+npx gx compile app/components
+```
+
+```bash
+npx gx compile src --out app/components/generated
+```
+
+Check without writing anything (exits non-zero on errors, for CI):
+
+```bash
+npx gx check app
+```
+
+The compiled components import a few helpers from `@emberscript/runtime`, so the app needs that package as a dependency. They also expect a WarpDrive store to be registered as `service:store`. The playground's [`store.ts`](playground/app/services/store.ts) shows a minimal one.
+
+> A Vite plugin that compiles `.gx` on the fly is on the [roadmap](#limitations-and-roadmap). For now `gx compile` runs as a build step, before `vite`.
+
+### The compiler as a library
+
+```ts
+import { compile, formatDiagnostic } from '@emberscript/compiler';
+
+const { ok, code, diagnostics } = compile(source, { target: 'gts' });
+for (const d of diagnostics) console.error(formatDiagnostic(d, source, 'app.gx'));
+```
+
+There are two targets:
+
+- **`gts`** (the default) emits an idiomatic `.gts` module for an Ember build.
+- **`runtime`** emits plain JavaScript whose templates are compiled in the browser with `@ember/template-compiler/runtime`. Its imports are rewritten to `__require(…)` calls and its exports are assigned to `__exports`. The playground runs the `runtime` target.
+
+## Language reference
+
+A `.gx` file is a module. At the top level it can contain:
+
+| Item | Example |
+| --- | --- |
+| Imports | `import { findRecord } from '@warp-drive/utilities/json-api'` |
+| Pure imports | `import pure { formatDate } from './format.js'` |
+| Types | `type Todo = { id: string; title: string }` · `interface …` |
+| Pure functions | `fn area(w: number, h: number): number => w * h` |
+| Constants | `const LIMIT = 10` |
+| Components | `export default component App(props: { … }) { … }` |
+
+Expressions are TypeScript, but they can't use `this`, classes or assignment operators.
+
+### Components
+
+```gx
+export default component TodoItem(props: { todo: Todo; onToggle: (t: Todo) => void }) {
+  // members: sources, equations, awaits, actions, effects
+  // then the view: markup, which comes last
+}
+```
+
+A component takes one parameter, its props. The parameter is usually called `props`, but any name works. Props are read-only.
+
+- `props.name` compiles to `@name` in the template and `this.args.name` in code.
+- `{props.children}` renders the content passed between the component's tags, and compiles to `{{yield}}`.
+
+### Sources: `source name := value`
+
+```gx
+source count := 0
+source draft: string := ''
+```
+
+A source is state you write. It compiles to a `@tracked` field. You write it with `:=`, and only inside actions, event handlers and effects:
+
+```gx
+<button onClick={() => { count := count + 1 }}>+</button>
+```
+
+You write a source by giving it a whole new value, for example `items := [...items, item]` or `form := { ...form, name }`. Writing part of a source (`items[0] := …`) is refused, because only the source itself is tracked.
+
+### Equations: `name = expression`
+
+```gx
+double = count * 2
+visible = showDone ? todos : todos.filter((t) => !t.done)
+```
+
+An equation is always true. It compiles to a `@cached` getter that recomputes when what it read changes. You cannot write to an equation. Equations cannot do I/O, and cannot depend on themselves, directly or through other equations.
+
+### Loading data: `name = await …`
+
+```gx
+user: User = await request(findRecord('user', props.id))
+posts: Post[] = await request(query('post', { author: user.id }))
+stats = await loadStats(props.id)           // any promise-returning function
+avatar = await request(findRecord('image', user.avatarId)) catch (e) => null
+```
+
+- `request(r)` sends a WarpDrive request through the store. Use the builders from `@warp-drive/utilities/json-api` (or your own). The value is the response's `data`.
+- Any other awaited call must return a promise. Its value is what the promise resolves to.
+- The request is re-sent whenever its inputs change. In the example above, `posts` waits for `user` to load and re-runs when `user.id` changes.
+- `refresh(user)` re-sends the request and bypasses the cache. While it is in flight, the old value stays on screen.
+- `catch (e) => fallback` handles the failure where the value is loaded, so readers don't need an `errored` boundary.
+
+### Boundaries: `loading` and `errored`
+
+A value from `await` is pending at first and may fail. Every place in the view that reads it, including through an equation, must be inside a `loading` boundary. It must also be inside an `errored` boundary, unless the `await` has a `catch`.
+
+```gx
+{errored fallback(e) {
+  <p class="error">{e.message}</p>
+  <button onClick={() => refresh(user)}>Retry</button>
+} {
+  {loading fallback { <p>Loading…</p> } {
+    <h2>{user.name}</h2>
+  }}
+}}
+```
+
+A boundary covers only the values read inside it. Nest boundaries to handle parts of the page independently.
+
+### Actions: `action name(params) { … }`
+
+```gx
+action add() {
+  const title = draft.trim()
+  if (!title) return
+  draft := ''
+  await create('todo', { title, done: false })
+  refresh(todos)
+}
+```
+
+An action may write sources, await, and call I/O. It compiles to an arrow-function field, and to an `async` one if it awaits. Arrow functions in the view (`onClick={() => …}`) follow the same rules.
+
+Mutations through the store:
+
+| Call | Does |
+| --- | --- |
+| `request(r)` | Sends any WarpDrive request |
+| `create(type, attributes)` | Creates a record and saves it |
+| `save(record, changes)` | Sends a PATCH with `changes`; the record updates when the response arrives |
+| `destroy(record)` | Deletes the record |
+| `refresh(x)` | Re-sends the request behind `x = await …` |
+
+Records from requests are read-only. Write them with `save`, not `:=`.
+
+### Effects: `effect (deps) { … }`
+
+```gx
+effect (running) {
+  if (!running) return
+  const id = setInterval(() => { now := new Date() }, 1000)
+  return () => clearInterval(id)
+}
+```
+
+An effect runs after rendering: once on first render, then whenever one of the listed values changes. If it returns a function, that function runs before the next run and when the component is destroyed. Reach for an effect last; most things are equations or actions.
+
+### The view
+
+The view is JSX-like markup. Expressions go in single braces:
+
+```gx
+<input value={draft} onInput={(e: Event) => { draft := (e.target as HTMLInputElement).value }} />
+<li class={todo.done ? 'done' : ''}>{todo.title}</li>
+<TodoItem todo={todo} onToggle={toggle} />
+```
+
+| Markup | Compiles to |
+| --- | --- |
+| `{expr}` | `{{this.x}}`, `{{@x}}`, or a generated helper |
+| `onClick={fn}` on an element | `{{on "click" …}}` |
+| `name={v}` on a component | `@name={{…}}`. `class`, `id`, `style`, `role`, `aria-*` and `data-*` stay HTML attributes |
+| `...attributes` | `...attributes` |
+| `{if a { … } else if b { … } else { … }}` | `{{#if}}` (with JavaScript truthiness) |
+| `{for item, index in list key item.id { … }}` | `{{#each list key="id" as \|item index\|}}` |
+| `{loading fallback { … } { … }}` | `{{#if pending}} … {{else}} … {{/if}}` |
+| `{errored fallback(e) { … } { … }}` | `{{#if error}}{{#let error as \|e\|}} … {{/let}}{{else}} … {{/if}}` |
+| `{props.children}` | `{{yield}}` |
+| `{/* comment */}` | (removed) |
+
+Whitespace follows HTML: a run of whitespace that contains a newline collapses to one space, and whitespace-only lines between tags are dropped.
+
+### I/O and purity
+
+Imports are I/O unless they are marked `pure`, or come from `@warp-drive/utilities` or another `.gx` file. Calls to I/O, to actions, and to `fetch`, `setTimeout` and the like are allowed only in actions, event handlers and effects, or as the awaited call of `x = await …`. A `fn` is always pure.
+
+## What the checker enforces
+
+| Code | Meaning |
+| --- | --- |
+| `WRITE_TO_NON_SOURCE` | Writing an equation, loaded data, an action, an import or a block variable |
+| `WRITE_TO_PROP` | Writing to props |
+| `WRITE_OUTSIDE_ACTION` | A `:=` write outside an action, handler or effect |
+| `MEMBER_WRITE` | Writing part of a source (`a.b := …`) instead of the whole source |
+| `ASSIGNMENT_OPERATOR` | `=`, `+=` or `++` on anything but a local variable |
+| `IO_IN_DERIVATION` | I/O in an equation, the view, a source's initial value or a `fn` |
+| `AWAIT_IN_EXPRESSION` | `await` nested in an expression, instead of being the whole right-hand side |
+| `ASYNC_OUTSIDE_LOADING_BOUNDARY` | A read of pending data that no `loading` boundary covers |
+| `UNHANDLED_FAILURE` | A read of data that can fail, with no `errored` boundary and no `catch` |
+| `CYCLE` | Equations that depend on themselves |
+| `UNKNOWN_NAME`, `UNKNOWN_COMPONENT` | A name or tag that isn't defined or imported |
+| `REFRESH_TARGET` | `refresh(x)` where `x` isn't bound with `await` |
+| `RESERVED_NAME`, `DUPLICATE_NAME` | Names the generated class needs (`args`, `store`, `__*`), or the same name defined twice |
+| `THIS`, `CHILDREN_OUTSIDE_VIEW`, `TYPE_AS_VALUE`, `KEY_SYNTAX`, `SYNTAX`, … | Smaller structural errors |
+
+Type errors are left to TypeScript. The `.gts` output keeps your type annotations, so Glint (`ember-tsc`) checks it like any other component.
+
+## How it compiles
+
+| `.gx` | `.gts` |
+| --- | --- |
+| `source x := 0` | `@tracked x = 0;` |
+| `x = a + b` | `@cached get x() { return this.a + this.b; }` |
+| `x = await request(r)` | `@service store`. A `@cached` getter returns `store.request(r)`, and `getRequestState` (via `@emberscript/runtime`) exposes its state; `get x()` returns the `data` |
+| `refresh(x)` | Bumps a `@tracked` version, which re-sends the request with `cacheOptions.reload` |
+| `action f() {}` | `f = async () => {};` |
+| `x := v` | `this.x = v` |
+| `props.a` | `this.args.a` / `@a` |
+| `loading` / `errored` | `{{#if}}` over getters combining the request states read inside the boundary |
+| complex template expressions | Generated getters (`__e1`), or helpers taking the block's locals (`(this.__e2 todo)`) |
+
+For example, [`examples/counter.gx`](examples/counter.gx) compiles to:
+
+```gts
+import { tracked, cached } from '@glimmer/tracking';
+import { on } from '@ember/modifier';
+import Component from '@glimmer/component';
+
+interface CounterSignature {
+  Args: {};
+}
+
+export default class Counter extends Component<CounterSignature> {
+  @tracked count: number = 0;
+
+  @cached get double() {
+    return this.count * 2;
+  }
+
+  @cached get parity() {
+    return this.count % 2 === 0 ? 'even' : 'odd';
+  }
+
+  __e1 = () => { this.count = this.count - 1 };
+
+  __e2 = () => { this.count = this.count + 1 };
+
+  get __e3() {
+    return !!(this.count > 5);
+  }
+
+  <template>
+    <div class="counter"><button {{on "click" this.__e1}}>-</button><output>{{this.count}}</output>…</div>
+  </template>
+}
+```
+
+See [docs/design.md](docs/design.md) for the mapping in more detail, including how async values chain.
+
+## Playground
+
+The playground is an Ember app that compiles `.gx` in the browser as you type. It shows the rendered component, the `.gts` output, the runtime JavaScript and the problems the checker found. A mock JSON:API backend sits behind the WarpDrive store, with adjustable latency and switches to make requests fail, so you can watch the boundaries work.
+
+```bash
+npm install
+```
+
+```bash
+npm start -w playground
+```
+
+Then open the URL Vite prints. The page at `/compiled` renders the examples as compiled ahead of time by `gx compile` (the `.gts` target). It shows that the build-time output works in a real Ember build.
+
+## Repository layout
+
+```
+packages/compiler   @emberscript/compiler: parser, checker, code generator, `gx` CLI
+packages/runtime    @emberscript/runtime: request state, boundaries, mutations, effects
+playground          Ember + Vite app: editor, preview, mock API
+examples            .gx examples (also used as compiler tests and in the playground)
+docs                design notes
+```
+
+Useful commands from the repository root:
+
+```bash
+npm run build              # build the compiler and runtime
+npm test                   # compiler tests
+npm run compile-examples   # regenerate playground/app/compiled from examples/
+npm run check              # typecheck the packages and the playground (Glint)
+```
+
+## Limitations and roadmap
+
+Limitations:
+
+- **No Vite plugin yet:** compile with `gx compile` before building.
+- **Regular expression literals** are not recognised by the scanner that finds where embedded code ends. A regex containing an unbalanced bracket or quote will confuse it, so use `new RegExp(…)` in those cases.
+- **No scoped `<style>`:** a `<style>` element in a view is passed through unchanged.
+- **Loop variables are typed `any`** in generated helpers.
+- **Whole-value writes only:** sources are replaced, not deep-tracked, so you write the whole value.
+- **No `.d.gx` declarations or cross-file checking:** imported `.gx` components are trusted.
+
+Roadmap:
+
+- A Vite plugin (`.gx` → `.gts` → Embroider) with source maps.
+- Editor support: a language server built from the compiler's diagnostics, and a syntax grammar.
+- Optimistic writes (`guess`) built on WarpDrive's cache, and `affects` to refresh related queries after a mutation.
+- Named blocks and contextual components.
+- Typed loop variables and better type flow from request builders.
+
+## License
+
+MIT

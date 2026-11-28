@@ -1,0 +1,966 @@
+import type {
+  ActionMember,
+  AwaitMember,
+  ComponentItem,
+  Diagnostic,
+  EffectMember,
+  ElementNode,
+  MarkupNode,
+  Member,
+  Module,
+  Severity,
+  Src,
+} from './ast.js';
+import { BUILTINS, type Binding, type Read, type Resolver, type WalkResult, paramNames, walk } from './expr.js';
+import { parseModule } from './parse.js';
+import { ParseError, lineStarts, positionOf } from './scan.js';
+import { stripTypes } from './strip.js';
+
+export type Target = 'gts' | 'runtime';
+
+export interface CompileOptions {
+  filename?: string;
+  /**
+   * `gts` (default) emits an idiomatic `.gts` module for an Ember app's build.
+   * `runtime` emits plain JavaScript that compiles its templates at run time
+   * with `@ember/template-compiler/runtime`, for in-browser use. Its imports
+   * become `__require(…)` calls and its exports are assigned to `__exports`.
+   */
+  target?: Target;
+}
+
+export interface CompileResult {
+  ok: boolean;
+  code: string;
+  diagnostics: Diagnostic[];
+}
+
+const RESERVED = new Set([
+  'args', 'store', 'constructor', 'isDestroying', 'isDestroyed', 'willDestroy', 'toString', 'props',
+]);
+
+const RUNTIME_MODULE = '@emberscript/runtime';
+
+interface RawDiag {
+  code: string;
+  message: string;
+  start: number;
+  end: number;
+  severity: Severity;
+}
+
+export function compile(source: string, options: CompileOptions = {}): CompileResult {
+  const target = options.target ?? 'gts';
+  const diags: RawDiag[] = [];
+  const finish = (code: string): CompileResult => {
+    const starts = lineStarts(source);
+    const diagnostics = diags
+      .sort((a, b) => a.start - b.start)
+      .filter((d, i, all) => i === 0 || !(all[i - 1].start === d.start && all[i - 1].code === d.code))
+      .map((d): Diagnostic => ({ ...d, ...positionOf(starts, d.start) }));
+    return { ok: !diagnostics.some((d) => d.severity === 'error'), code, diagnostics };
+  };
+
+  let mod: Module;
+  try {
+    mod = parseModule(source);
+  } catch (e) {
+    if (e instanceof ParseError) {
+      diags.push({ code: e.code, message: e.message, start: e.start, end: e.end, severity: 'error' });
+      return finish('');
+    }
+    throw e;
+  }
+
+  const gen = new ModuleGen(mod, target, (code, message, start, end, severity = 'error') =>
+    diags.push({ code, message, start, end, severity }),
+  );
+  let code = gen.run();
+  if (target === 'runtime' && !diags.some((d) => d.severity === 'error')) {
+    try {
+      code = stripTypes(code);
+    } catch (e) {
+      diags.push({ code: 'INTERNAL', message: `could not strip types from the output: ${(e as Error).message}`, start: 0, end: 0, severity: 'error' });
+    }
+  }
+  return finish(code);
+}
+
+type Report = (code: string, message: string, start: number, end: number, severity?: Severity) => void;
+
+/** Allocates generated identifiers that don't collide with the module's own names. */
+class Names {
+  constructor(private taken: Set<string>) {}
+  pick(preferred: string): string {
+    let name = preferred;
+    while (this.taken.has(name)) name = `__${name}`;
+    this.taken.add(name);
+    return name;
+  }
+}
+
+class ModuleGen {
+  moduleScope = new Map<string, Binding>();
+  /** module → imported name → local name, for generated imports */
+  genImports = new Map<string, Map<string, string>>();
+  genTypeImports = new Map<string, Map<string, string>>();
+  names: Names;
+  local: Record<string, string> = {};
+
+  constructor(
+    public mod: Module,
+    public target: Target,
+    public report: Report,
+  ) {
+    const taken = new Set<string>();
+    for (const item of mod.items) {
+      if (item.kind === 'import') for (const n of item.names) taken.add(n.local);
+      if (item.kind === 'fn' || item.kind === 'const' || item.kind === 'component') taken.add(item.name);
+    }
+    this.names = new Names(taken);
+  }
+
+  /** Requests a generated import and returns its local name. */
+  use(module: string, name: string, preferred = name): string {
+    let m = this.genImports.get(module);
+    if (!m) this.genImports.set(module, (m = new Map()));
+    let local = m.get(name);
+    if (!local) {
+      local = this.names.pick(preferred);
+      m.set(name, local);
+    }
+    return local;
+  }
+
+  useType(module: string, name: string): string {
+    let m = this.genTypeImports.get(module);
+    if (!m) this.genTypeImports.set(module, (m = new Map()));
+    let local = m.get(name);
+    if (!local) {
+      local = this.names.pick(name);
+      m.set(name, local);
+    }
+    return local;
+  }
+
+  rt(name: string): string {
+    return this.use(RUNTIME_MODULE, name, `__${name}`);
+  }
+
+  declare(name: string, binding: Binding, start: number, end: number) {
+    if (this.moduleScope.has(name)) {
+      this.report('DUPLICATE_NAME', `\`${name}\` is already defined in this module`, start, end);
+      return;
+    }
+    this.moduleScope.set(name, binding);
+  }
+
+  run(): string {
+    const { mod } = this;
+    for (const item of mod.items) {
+      if (item.kind === 'import') {
+        for (const n of item.names) {
+          const kind = n.typeOnly ? 'type' : item.pure ? 'module' : 'module-io';
+          this.declare(n.local, { kind, name: n.local }, item.span.start, item.span.end);
+        }
+      } else if (item.kind === 'fn' || item.kind === 'const' || item.kind === 'component') {
+        this.declare(item.name, { kind: 'module', name: item.name }, item.nameSpan.start, item.nameSpan.end);
+      }
+    }
+    const defaults = mod.items.filter((i) => i.kind === 'component' && i.isDefault);
+    for (const d of defaults.slice(1)) this.report('DUPLICATE_DEFAULT', 'a module has at most one default export', d.span.start, d.span.start + 6);
+
+    const resolveModule: Resolver = (name) =>
+      this.moduleScope.get(name) ?? (BUILTINS.has(name) ? { kind: 'builtin', name } : undefined);
+
+    const body: string[] = [];
+    const exports: string[] = [];
+    for (const item of mod.items) {
+      switch (item.kind) {
+        case 'import':
+          if (this.target === 'gts') body.push(item.text.replace(/;?\s*$/, ';'));
+          else if (!item.typeOnly) {
+            const names = item.names.filter((n) => !n.typeOnly);
+            if (names.length === 0 && item.names.length > 0) break;
+            const req = `__require(${JSON.stringify(item.source)})`;
+            if (names.length === 0) body.push(`${req};`);
+            for (const n of names) {
+              if (n.imported === '*') body.push(`const ${n.local} = ${req};`);
+              else if (n.imported === 'default') body.push(`const ${n.local} = ${req}.default;`);
+            }
+            const named = names.filter((n) => n.imported !== '*' && n.imported !== 'default');
+            if (named.length) {
+              body.push(
+                `const { ${named.map((n) => (n.imported === n.local ? n.local : `${JSON.stringify(n.imported)}: ${n.local}`)).join(', ')} } = ${req};`,
+              );
+            }
+          }
+          break;
+        case 'raw':
+          if (this.target === 'gts') body.push(item.text.replace(/;?\s*$/, item.text.trimEnd().endsWith('}') ? '' : ';'));
+          break;
+        case 'fn': {
+          const params = paramNames(item.params, this.report) ?? [];
+          const isBlock = item.body.text.startsWith('{');
+          const r = walk(item.body, {
+            mode: isBlock ? 'block' : 'expr',
+            imperative: false,
+            resolve: resolveModule,
+            report: this.report,
+            params,
+            context: `the pure function \`${item.name}\``,
+          });
+          const rt = item.returnType ? `: ${item.returnType}` : '';
+          const fnBody = isBlock ? r.code : `{\n  return ${r.code};\n}`;
+          body.push(`${item.exported && this.target === 'gts' ? 'export ' : ''}function ${item.name}(${item.params.text})${rt} ${fnBody}`);
+          if (item.exported) exports.push(item.name);
+          break;
+        }
+        case 'const': {
+          const r = walk(item.init, { mode: 'expr', imperative: false, resolve: resolveModule, report: this.report, context: 'a module constant' });
+          const t = item.type ? `: ${item.type}` : '';
+          body.push(`${item.exported && this.target === 'gts' ? 'export ' : ''}const ${item.name}${t} = ${r.code};`);
+          if (item.exported) exports.push(item.name);
+          break;
+        }
+        case 'component': {
+          const cg = new ComponentGen(this, item, resolveModule);
+          body.push(cg.run());
+          if (item.isDefault) exports.push(`default:${item.name}`);
+          else if (item.exported) exports.push(item.name);
+          break;
+        }
+      }
+    }
+
+    const header: string[] = [];
+    if (this.target === 'gts') {
+      for (const [module, names] of this.genImports) {
+        const defaultLocal = names.get('default');
+        const named = [...names].filter(([k]) => k !== 'default').map(([k, v]) => (k === v ? k : `${k} as ${v}`));
+        const parts = [defaultLocal, named.length ? `{ ${named.join(', ')} }` : null].filter(Boolean);
+        header.push(`import ${parts.join(', ')} from '${module}';`);
+      }
+      for (const [module, names] of this.genTypeImports) {
+        header.push(`import type { ${[...names].map(([k, v]) => (k === v ? k : `${k} as ${v}`)).join(', ')} } from '${module}';`);
+      }
+    } else {
+      for (const [module, names] of this.genImports) {
+        const req = `__require(${JSON.stringify(module)})`;
+        for (const [k, v] of names) {
+          header.push(k === 'default' ? `const ${v} = ${req}.default;` : `const { ${k}: ${v} } = ${req};`);
+        }
+      }
+      for (const e of exports) {
+        if (e.startsWith('default:')) body.push(`__exports.default = ${e.slice(8)};`);
+        else body.push(`__exports.${e} = ${e};`);
+      }
+    }
+    return [...header, ...(header.length ? [''] : []), ...body.flatMap((b) => [b, ''])].join('\n').trimEnd() + '\n';
+  }
+}
+
+interface MemberInfo {
+  member: Member;
+  reads: Read[];
+  walk?: WalkResult;
+  catchWalk?: WalkResult;
+}
+
+interface RenderOut {
+  tpl: string;
+  /** Async roots read here that no inner `loading` boundary covers. */
+  pending: Map<string, Read>;
+  /** Async roots read here whose failures no inner `errored` boundary (or `catch`) handles. */
+  errors: Map<string, Read>;
+}
+
+interface ViewCtx {
+  locals: string[];
+}
+
+class ComponentGen {
+  c: ComponentItem;
+  bindings = new Map<string, Binding>();
+  info = new Map<string, MemberInfo>();
+  classMembers: string[] = [];
+  helpers: string[] = [];
+  counter = 0;
+  usesStore = false;
+  usesChildren = false;
+  templateScope = new Set<string>();
+  pendingRootsMemo = new Map<string, Set<string>>();
+  errorRootsMemo = new Map<string, Set<string>>();
+  effects: string[] = [];
+  localsStack: string[] = [];
+  /** The tag `...attributes` is applied to, for the signature's `Element`. */
+  elementType: string | null = null;
+
+  constructor(
+    public m: ModuleGen,
+    c: ComponentItem,
+    public resolveModule: Resolver,
+  ) {
+    this.c = c;
+  }
+
+  get gts() {
+    return this.m.target === 'gts';
+  }
+
+  report: Report = (...args) => this.m.report(...args);
+
+  /** Walks code in this component, registering the runtime helpers and store it uses. */
+  walk(src: Src, opts: Parameters<typeof walk>[1]): WalkResult {
+    const r = walk(src, opts);
+    for (const name of r.runtime) this.m.rt(name);
+    this.usesStore ||= r.usesStore;
+    return r;
+  }
+
+  resolve: Resolver = (name) => {
+    for (let i = this.localsStack.length - 1; i >= 0; i--) {
+      if (this.localsStack[i] === name) return { kind: 'local', name };
+    }
+    return this.bindings.get(name) ?? this.resolveModule(name);
+  };
+
+  run(): string {
+    const c = this.c;
+    if (c.propsName) this.bindings.set(c.propsName, { kind: 'props', name: c.propsName });
+    for (const member of c.members) {
+      if (member.kind === 'effect') continue;
+      const { name, nameSpan } = member;
+      if (RESERVED.has(name)) {
+        this.report('RESERVED_NAME', `\`${name}\` is reserved in a component`, nameSpan.start, nameSpan.end);
+      } else if (name.startsWith('__')) {
+        this.report('RESERVED_NAME', 'names starting with `__` are reserved for generated code', nameSpan.start, nameSpan.end);
+      }
+      if (this.bindings.has(name)) {
+        this.report('DUPLICATE_NAME', `\`${name}\` is already defined in \`${c.name}\``, nameSpan.start, nameSpan.end);
+        continue;
+      }
+      if (this.m.moduleScope.has(name)) {
+        this.report('SHADOWED_NAME', `\`${name}\` shadows a module-level name`, nameSpan.start, nameSpan.end, 'warning');
+      }
+      this.bindings.set(name, { kind: member.kind, name });
+    }
+
+    // Walk every member once: rewrites code and records what each reads.
+    for (const member of c.members) this.walkMember(member);
+    this.checkCycles();
+
+    for (const member of c.members) this.emitMember(member);
+
+    // The view.
+    const out = this.renderNodes(c.view, { locals: [] });
+    for (const [root, read] of out.pending) {
+      const what = read.name === root ? `\`${root}\` is loading on first render` : `\`${read.name}\` waits for \`${root}\`, which is loading on first render`;
+      this.report(
+        'ASYNC_OUTSIDE_LOADING_BOUNDARY',
+        `${what}: wrap this part of the view in \`{loading fallback { … } { … }}\``,
+        read.start,
+        read.end,
+      );
+    }
+    for (const [root, read] of out.errors) {
+      this.report(
+        'UNHANDLED_FAILURE',
+        `\`${read.name}\` can fail${read.name === root ? '' : ` (it depends on \`${root}\`)`}: wrap this part of the view in \`{errored fallback(e) { … } { … }}\`, or add \`catch (e) => …\` to the \`await\``,
+        read.start,
+        read.end,
+      );
+    }
+    let tpl = out.tpl + this.effects.map((e) => `{{${e}}}`).join('');
+    tpl = tidyTemplate(tpl);
+
+    return this.emitClass(tpl);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Members
+
+  walkMember(member: Member) {
+    const base = { resolve: this.resolve, report: this.report };
+    switch (member.kind) {
+      case 'source': {
+        const w = this.walk(member.init, { ...base, mode: 'expr', imperative: false, context: "a source's initial value" });
+        this.info.set(member.name, { member, reads: w.reads, walk: w });
+        break;
+      }
+      case 'equation': {
+        const w = this.walk(member.expr, { ...base, mode: 'expr', imperative: false, context: 'an equation' });
+        this.info.set(member.name, { member, reads: w.reads, walk: w });
+        break;
+      }
+      case 'await': {
+        const w = this.walk(member.expr, { ...base, mode: 'expr', imperative: false, awaitCall: true, context: 'an equation' });
+        let catchWalk: WalkResult | undefined;
+        if (member.catchExpr) {
+          catchWalk = this.walk(member.catchExpr, {
+            ...base,
+            mode: 'expr',
+            imperative: false,
+            params: member.catchParam ? [member.catchParam] : [],
+            context: 'a catch fallback',
+          });
+        }
+        this.info.set(member.name, { member, reads: [...w.reads, ...(catchWalk?.reads ?? [])], walk: w, catchWalk });
+        this.usesStore ||= w.usesStore;
+        break;
+      }
+      case 'action': {
+        const params = paramNames(member.params, this.report) ?? [];
+        const w = this.walk(member.body, { ...base, mode: 'block', imperative: true, params, context: 'an action' });
+        this.info.set(member.name, { member, reads: w.reads, walk: w });
+        this.usesStore ||= w.usesStore;
+        break;
+      }
+      case 'effect':
+        break;
+    }
+  }
+
+  depsOf(name: string): string[] {
+    const info = this.info.get(name);
+    if (!info) return [];
+    return info.reads
+      .filter((r) => !r.deferred)
+      .map((r) => r.name)
+      .filter((n) => {
+        const k = this.bindings.get(n)?.kind;
+        return k === 'equation' || k === 'await';
+      });
+  }
+
+  checkCycles() {
+    const state = new Map<string, 'visiting' | 'done'>();
+    const stack: string[] = [];
+    const reported = new Set<string>();
+    const visit = (name: string) => {
+      const s = state.get(name);
+      if (s === 'done') return;
+      if (s === 'visiting') {
+        const cycle = [...stack.slice(stack.indexOf(name)), name];
+        const first = cycle[0];
+        if (!reported.has(first)) {
+          for (const n of cycle) reported.add(n);
+          const info = this.info.get(first)!;
+          const span = 'nameSpan' in info.member ? info.member.nameSpan : info.member.span;
+          this.report('CYCLE', `\`${first}\` depends on itself: ${cycle.join(' → ')}`, span.start, span.end);
+        }
+        return;
+      }
+      state.set(name, 'visiting');
+      stack.push(name);
+      for (const d of this.depsOf(name)) visit(d);
+      stack.pop();
+      state.set(name, 'done');
+    };
+    for (const [name, b] of this.bindings) if (b.kind === 'equation' || b.kind === 'await') visit(name);
+  }
+
+  /** Every `await` binding that `name` transitively waits for. */
+  pendingRoots(name: string, seen = new Set<string>()): Set<string> {
+    const memo = this.pendingRootsMemo.get(name);
+    if (memo) return memo;
+    const out = new Set<string>();
+    if (seen.has(name)) return out;
+    seen.add(name);
+    const kind = this.bindings.get(name)?.kind;
+    if (kind === 'await') out.add(name);
+    if (kind === 'await' || kind === 'equation') for (const d of this.depsOf(name)) for (const r of this.pendingRoots(d, seen)) out.add(r);
+    this.pendingRootsMemo.set(name, out);
+    return out;
+  }
+
+  /** The `await` bindings whose failure reaches a reader of `name` (stopping at `catch`). */
+  errorRoots(name: string, seen = new Set<string>()): Set<string> {
+    const memo = this.errorRootsMemo.get(name);
+    if (memo) return memo;
+    const out = new Set<string>();
+    if (seen.has(name)) return out;
+    seen.add(name);
+    const info = this.info.get(name);
+    const kind = this.bindings.get(name)?.kind;
+    if (kind === 'await' && (info!.member as AwaitMember).catchExpr) {
+      this.errorRootsMemo.set(name, out);
+      return out;
+    }
+    if (kind === 'await') out.add(name);
+    if (kind === 'await' || kind === 'equation') for (const d of this.depsOf(name)) for (const r of this.errorRoots(d, seen)) out.add(r);
+    this.errorRootsMemo.set(name, out);
+    return out;
+  }
+
+  /** The direct async inputs of an `await` binding (the states it must wait on before it can start). */
+  upstreamStates(name: string): string[] {
+    const out = new Set<string>();
+    for (const d of this.depsOf(name)) for (const r of this.pendingRoots(d)) out.add(r);
+    out.delete(name);
+    return [...out];
+  }
+
+  typeSuffix(type: string | null): string {
+    return type ? `: ${type}` : '';
+  }
+
+  emitMember(member: Member) {
+    const gts = this.gts;
+    const info = this.info.get('name' in member ? member.name : '');
+    switch (member.kind) {
+      case 'source': {
+        const code = info!.walk!.code;
+        if (gts) {
+          const tracked = this.m.use('@glimmer/tracking', 'tracked');
+          this.classMembers.push(`@${tracked} ${member.name}${this.typeSuffix(member.type)} = ${code};`);
+        } else {
+          const cell = this.m.rt('cell');
+          const t = member.type ?? 'any';
+          this.classMembers.push(
+            `__s_${member.name} = ${cell}<${t}>(${code});`,
+            `get ${member.name}(): ${t} { return this.__s_${member.name}.value; }`,
+            `set ${member.name}(value: ${t}) { this.__s_${member.name}.value = value; }`,
+          );
+        }
+        break;
+      }
+      case 'equation': {
+        const code = info!.walk!.code;
+        const t = this.typeSuffix(member.type);
+        if (gts) {
+          const cached = this.m.use('@glimmer/tracking', 'cached');
+          this.classMembers.push(`@${cached} get ${member.name}()${t} {\n  return ${code};\n}`);
+        } else {
+          const cached = this.m.rt('cached');
+          this.classMembers.push(`get ${member.name}()${t} {\n  return ${cached}(this, ${JSON.stringify(member.name)}, () => ${code});\n}`);
+        }
+        break;
+      }
+      case 'await':
+        this.emitAwait(member, info!);
+        break;
+      case 'action':
+        this.emitAction(member, info!.walk!);
+        break;
+      case 'effect':
+        this.emitEffect(member);
+        break;
+    }
+  }
+
+  emitAwait(member: AwaitMember, info: MemberInfo) {
+    const name = member.name;
+    const w = info.walk!;
+    const gts = this.gts;
+    const call = info.walk!.ast;
+    let callNode = call;
+    while (callNode && callNode.type?.startsWith('TS')) callNode = callNode.expression;
+    const isRequest = callNode?.type === 'CallExpression' && callNode.callee.type === 'Identifier' && callNode.callee.name === 'request' && this.resolve('request')?.kind === 'builtin';
+    if (isRequest) this.usesStore = true;
+    const kind = isRequest ? 'request' : 'promise';
+    const version = `this.__${name}_v`;
+    let callCode: string;
+    if (isRequest) {
+      const reqFn = this.m.rt('request');
+      callCode = w.code.replace(/^this\.store\.request\(/, `${reqFn}(this.store, ${version}, `);
+    } else {
+      callCode = `(${version}, ${w.code})`;
+    }
+    const upstream = this.upstreamStates(name).map((u) => `this.__${u}_s`);
+    const when = this.m.rt('when');
+    const stateFn = this.m.rt('state');
+    const valueFn = this.m.rt('value');
+    const stateType = this.m.useType(RUNTIME_MODULE, 'AsyncState');
+
+    if (gts) {
+      const tracked = this.m.use('@glimmer/tracking', 'tracked');
+      const cached = this.m.use('@glimmer/tracking', 'cached');
+      this.classMembers.push(`@${tracked} __${name}_v = 0;`);
+      this.classMembers.push(`@${cached} get __${name}_q() {\n  return ${when}([${upstream.join(', ')}], () => ${callCode});\n}`);
+    } else {
+      const cell = this.m.rt('cell');
+      const cached = this.m.rt('cached');
+      this.classMembers.push(`__s___${name}_v = ${cell}(0);`);
+      this.classMembers.push(`get __${name}_v(): number { return this.__s___${name}_v.value; }`);
+      this.classMembers.push(`set __${name}_v(value: number) { this.__s___${name}_v.value = value; }`);
+      this.classMembers.push(`get __${name}_q() {\n  return ${cached}(this, ${JSON.stringify(`__${name}_q`)}, () => ${when}([${upstream.join(', ')}], () => ${callCode}));\n}`);
+    }
+    const settle = this.m.rt('settle');
+    this.classMembers.push(
+      `get __${name}_s(): ${stateType} {\n  return ${settle}(this, ${JSON.stringify(name)}, ${version}, ${stateFn}(this.__${name}_q, '${kind}'));\n}`,
+    );
+    const t = this.typeSuffix(member.type);
+    if (member.catchExpr) {
+      const param = member.catchParam ?? '__error';
+      this.classMembers.push(
+        `get ${name}()${t} {\n  const s = this.__${name}_s;\n  if (s.isError) {\n    const ${param} = s.reason;\n    return ${info.catchWalk!.code};\n  }\n  return ${valueFn}(s, '${kind}');\n}`,
+      );
+    } else {
+      this.classMembers.push(`get ${name}()${t} {\n  return ${valueFn}(this.__${name}_s, '${kind}');\n}`);
+    }
+    this.classMembers.push(`__refresh_${name} = () => {\n  this.__${name}_v++;\n};`);
+  }
+
+  emitAction(member: ActionMember, w: WalkResult) {
+    const asyncKw = w.hasAwait ? 'async ' : '';
+    this.classMembers.push(`${member.name} = ${asyncKw}(${member.params.text}) => ${w.code};`);
+  }
+
+  emitEffect(member: EffectMember) {
+    const base = { resolve: this.resolve, report: this.report };
+    const deps = member.deps.map((d) => this.walk(d, { ...base, mode: 'expr', imperative: false, context: "an effect's dependency list" }));
+    const body = this.walk(member.body, { ...base, mode: 'block', imperative: true, context: 'an effect' });
+    this.usesStore ||= body.usesStore || deps.some((d) => d.usesStore);
+    const id = `__effect${++this.counter}`;
+    const effect = this.m.rt('effect');
+    const asyncKw = body.hasAwait ? 'async ' : '';
+    this.classMembers.push(
+      `get ${id}() {\n  return ${effect}(this, ${JSON.stringify(id)}, [${deps.map((d) => d.code).join(', ')}], ${asyncKw}() => ${body.code});\n}`,
+    );
+    this.effects.push(`this.${id}`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // View
+
+  renderNodes(nodes: MarkupNode[], ctx: ViewCtx): RenderOut {
+    const out: RenderOut = { tpl: '', pending: new Map(), errors: new Map() };
+    for (const node of nodes) merge(out, this.renderNode(node, ctx));
+    return out;
+  }
+
+  renderNode(node: MarkupNode, ctx: ViewCtx): RenderOut {
+    switch (node.kind) {
+      case 'text': {
+        let text = node.text;
+        if (/^\s*$/.test(text) && text.includes('\n')) text = '';
+        text = text.replace(/\s*\n\s*/g, ' ');
+        return { tpl: escapeText(text), pending: new Map(), errors: new Map() };
+      }
+      case 'expr': {
+        const e = node.expr;
+        if (this.isChildren(e)) {
+          this.usesChildren = true;
+          return { tpl: '{{yield}}', pending: new Map(), errors: new Map() };
+        }
+        const v = this.value(e, ctx);
+        return { tpl: `{{${v.mustache}}}`, pending: v.pending, errors: v.errors };
+      }
+      case 'element':
+        return this.renderElement(node, ctx);
+      case 'if': {
+        const out: RenderOut = { tpl: '', pending: new Map(), errors: new Map() };
+        node.branches.forEach((b, i) => {
+          let open: string;
+          if (b.cond) {
+            const v = this.value(b.cond, ctx, 'cond');
+            merge(out, { tpl: '', pending: v.pending, errors: v.errors });
+            open = i === 0 ? `{{#if ${v.sub}}}` : `{{else if ${v.sub}}}`;
+          } else {
+            open = '{{else}}';
+          }
+          const body = this.renderNodes(b.body, ctx);
+          out.tpl += open + body.tpl;
+          merge(out, { ...body, tpl: '' });
+        });
+        out.tpl += '{{/if}}';
+        return out;
+      }
+      case 'for': {
+        const list = this.value(node.list, ctx);
+        let keyAttr = '';
+        if (node.key) {
+          const k = node.key.text.trim();
+          if (k === node.item) keyAttr = ' key="@identity"';
+          else if (k.startsWith(`${node.item}.`) && /^[\w$.]+$/.test(k.slice(node.item.length + 1))) {
+            keyAttr = ` key=${JSON.stringify(k.slice(node.item.length + 1))}`;
+          } else {
+            this.report('KEY_SYNTAX', `a key is the item or one of its fields, e.g. \`key ${node.item}.id\``, node.key.start, node.key.start + node.key.text.length);
+          }
+        }
+        const locals = [node.item, ...(node.index ? [node.index] : [])];
+        this.localsStack.push(...locals);
+        const body = this.renderNodes(node.body, { locals: [...ctx.locals, ...locals] });
+        this.localsStack.length -= locals.length;
+        const out: RenderOut = {
+          tpl: `{{#each ${list.sub}${keyAttr} as |${locals.join(' ')}|}}${body.tpl}{{/each}}`,
+          pending: new Map(),
+          errors: new Map(),
+        };
+        merge(out, { tpl: '', pending: list.pending, errors: list.errors });
+        merge(out, { ...body, tpl: '' });
+        return out;
+      }
+      case 'loading': {
+        const body = this.renderNodes(node.body, ctx);
+        const fallback = this.renderNodes(node.fallback, ctx);
+        const states = [...body.pending.keys()].map((r) => `this.__${r}_s`);
+        const out: RenderOut = { tpl: '', pending: fallback.pending, errors: new Map() };
+        merge(out, { tpl: '', pending: new Map(), errors: body.errors });
+        merge(out, { tpl: '', pending: new Map(), errors: fallback.errors });
+        if (states.length === 0) {
+          out.tpl = body.tpl;
+          return out;
+        }
+        const id = `__pending${++this.counter}`;
+        const anyPending = this.m.rt('anyPending');
+        this.helpers.push(`get ${id}(): boolean {\n  return ${anyPending}(${states.join(', ')});\n}`);
+        out.tpl = `{{#if this.${id}}}${fallback.tpl}{{else}}${body.tpl}{{/if}}`;
+        return out;
+      }
+      case 'errored': {
+        const body = this.renderNodes(node.body, ctx);
+        this.localsStack.push(node.param);
+        const fallback = this.renderNodes(node.fallback, { locals: [...ctx.locals, node.param] });
+        this.localsStack.length -= 1;
+        const states = [...body.errors.keys()].map((r) => `this.__${r}_s`);
+        const out: RenderOut = { tpl: '', pending: new Map(), errors: fallback.errors };
+        merge(out, { tpl: '', pending: body.pending, errors: new Map() });
+        merge(out, { tpl: '', pending: fallback.pending, errors: new Map() });
+        if (states.length === 0) {
+          out.tpl = body.tpl;
+          return out;
+        }
+        const id = `__error${++this.counter}`;
+        const firstError = this.m.rt('firstError');
+        this.helpers.push(`get ${id}(): Error | null {\n  return ${firstError}(${states.join(', ')});\n}`);
+        out.tpl = `{{#if this.${id}}}{{#let this.${id} as |${node.param}|}}${fallback.tpl}{{/let}}{{else}}${body.tpl}{{/if}}`;
+        return out;
+      }
+    }
+  }
+
+  isChildren(e: Src): boolean {
+    const p = this.c.propsName;
+    return !!p && e.text.replace(/\s+/g, '') === `${p}.children` && this.resolve(p)?.kind === 'props';
+  }
+
+  renderElement(node: ElementNode, ctx: ViewCtx): RenderOut {
+    const out: RenderOut = { tpl: '', pending: new Map(), errors: new Map() };
+    const isComponent = /^[A-Z]/.test(node.tag);
+    if (isComponent) {
+      const root = node.tag.split('.')[0];
+      const b = this.resolve(root);
+      if (!b || (b.kind !== 'module' && b.kind !== 'module-io' && b.kind !== 'local')) {
+        this.report('UNKNOWN_COMPONENT', `\`<${node.tag}>\` is not defined: define it with \`component ${root}\` or import it`, node.span.start, node.span.start + node.tag.length + 1);
+      } else if (b.kind !== 'local') {
+        this.templateScope.add(root);
+      }
+    }
+    const parts: string[] = [];
+    for (const attr of node.attrs) {
+      if (attr.name === '...attributes') {
+        parts.push('...attributes');
+        if (!isComponent) this.elementType ??= node.tag.toLowerCase();
+        continue;
+      }
+      const isEvent = /^on[A-Z]/.test(attr.name);
+      const asArg = isComponent && !/^(class|id|style|role|aria-.*|data-.*)$/.test(attr.name);
+      if (!isComponent && isEvent) {
+        if (attr.value.kind !== 'expr') {
+          this.report('HANDLER_VALUE', `\`${attr.name}\` takes a function, e.g. \`${attr.name}={() => …}\``, attr.span.start, attr.span.end);
+          continue;
+        }
+        const v = this.value(attr.value.expr, ctx);
+        merge(out, { tpl: '', pending: v.pending, errors: v.errors });
+        const on = this.m.use('@ember/modifier', 'on');
+        this.templateScope.add(on);
+        const event = attr.name.slice(2).toLowerCase();
+        parts.push(`{{${on} ${JSON.stringify(event)} ${v.sub}}}`);
+        continue;
+      }
+      const name = asArg ? `@${attr.name}` : attr.name;
+      if (attr.value.kind === 'bool') parts.push(asArg ? `${name}={{true}}` : name);
+      else if (attr.value.kind === 'string') parts.push(`${name}=${JSON.stringify(attr.value.text).replace(/\{\{/g, '\\{{')}`);
+      else {
+        const v = this.value(attr.value.expr, ctx);
+        merge(out, { tpl: '', pending: v.pending, errors: v.errors });
+        parts.push(`${name}={{${v.mustache}}}`);
+      }
+    }
+    const open = `<${node.tag}${parts.length ? ' ' + parts.join(' ') : ''}`;
+    const lower = node.tag.toLowerCase();
+    const isVoid = !isComponent && VOID.has(lower);
+    if (node.children.length === 0) {
+      out.tpl = isVoid ? `${open}>` : isComponent ? `${open} />` : `${open}></${node.tag}>`;
+      return out;
+    }
+    if (lower === 'style' || lower === 'script') {
+      out.tpl = `${open}>${node.children.map((c) => (c.kind === 'text' ? c.text : '')).join('')}</${node.tag}>`;
+      return out;
+    }
+    const children = this.renderNodes(node.children, ctx);
+    merge(out, { ...children, tpl: '' });
+    out.tpl = `${open}>${children.tpl}</${node.tag}>`;
+    return out;
+  }
+
+  /**
+   * Lowers an expression used in the view. Returns it as a mustache body
+   * (`this.x`, `this.__e1 item`) and as a sub-expression (`this.x`, `(this.__e1 item)`).
+   */
+  value(e: Src, ctx: ViewCtx, use: 'value' | 'cond' = 'value'): { mustache: string; sub: string; pending: Map<string, Read>; errors: Map<string, Read> } {
+    const w = this.walk(e, { mode: 'expr', imperative: false, resolve: this.resolve, report: this.report, context: 'the view' });
+    this.usesStore ||= w.usesStore;
+    const pending = new Map<string, Read>();
+    const errors = new Map<string, Read>();
+    for (const r of w.reads) {
+      if (r.deferred) continue;
+      for (const root of this.pendingRoots(r.name)) if (!pending.has(root)) pending.set(root, r);
+      for (const root of this.errorRoots(r.name)) if (!errors.has(root)) errors.set(root, r);
+    }
+    const res = (mustache: string, sub: string) => ({ mustache, sub, pending, errors });
+    if (!w.ok) return res('null', 'null');
+
+    let ast = w.ast;
+    const path = use === 'value' ? this.asPath(ast) : null;
+    if (path) return res(path, path);
+    const lit = use === 'value' ? literal(ast) : null;
+    if (lit !== null) return res(lit, lit);
+
+    if (use === 'cond') {
+      const p = this.asPath(ast);
+      if (p) {
+        const truthy = this.m.use(RUNTIME_MODULE, 'truthy');
+        this.templateScope.add(truthy);
+        return res(`${truthy} ${p}`, `(${truthy} ${p})`);
+      }
+    }
+
+    const code = use === 'cond' ? `!!(${w.code})` : w.code;
+    const locals = ctx.locals.filter((l) => w.locals.has(l));
+    const id = `__e${++this.counter}`;
+    while (ast?.type?.startsWith('TS')) ast = ast.expression;
+    const isFn = ast?.type === 'ArrowFunctionExpression' || ast?.type === 'FunctionExpression';
+    if (locals.length) {
+      // Block locals come from `{{#each}}`/`{{#let}}`; their types aren't known here.
+      const params = locals.map((l) => (this.gts ? `${l}: any` : l)).join(', ');
+      this.helpers.push(`${id} = (${params}) => ${wrapForArrow(code)};`);
+      return res(`this.${id} ${locals.join(' ')}`, `(this.${id} ${locals.join(' ')})`);
+    }
+    if (isFn) this.helpers.push(`${id} = ${code};`);
+    else this.helpers.push(`get ${id}() {\n  return ${code};\n}`);
+    return res(`this.${id}`, `this.${id}`);
+  }
+
+  /** If `ast` is a plain property path, returns it in template syntax. */
+  asPath(ast: any): string | null {
+    const segs: string[] = [];
+    let n = ast;
+    while (n.type === 'MemberExpression' || n.type === 'OptionalMemberExpression') {
+      if (n.computed || n.property.type !== 'Identifier') return null;
+      segs.unshift(n.property.name);
+      n = n.object;
+    }
+    if (n.type !== 'Identifier') return null;
+    const b = this.resolve(n.name);
+    if (!b) return null;
+    switch (b.kind) {
+      case 'source':
+      case 'equation':
+      case 'await':
+      case 'action':
+        return ['this', n.name, ...segs].join('.');
+      case 'props':
+        if (segs.length === 0) return null;
+        if (segs[0] === 'children') return null;
+        return '@' + segs.join('.');
+      case 'local':
+        return [n.name, ...segs].join('.');
+      case 'module':
+      case 'module-io':
+        this.templateScope.add(n.name);
+        return [n.name, ...segs].join('.');
+      default:
+        return null;
+    }
+  }
+
+  emitClass(tpl: string): string {
+    const c = this.c;
+    const gts = this.gts;
+    const Component = this.m.use('@glimmer/component', 'default', 'Component');
+    const sigName = `${c.name}Signature`;
+    const lines: string[] = [];
+    const blocks = this.usesChildren ? '\n  Blocks: { default: [] };' : '';
+    const element = this.elementType ? `\n  Element: HTMLElementTagNameMap[${JSON.stringify(this.elementType)}];` : '';
+    const args = c.propsType ?? (c.propsName ? 'Record<string, unknown>' : '{}');
+    lines.push(`interface ${sigName} {\n  Args: ${args};${blocks}${element}\n}`);
+    lines.push('');
+    const exp = gts && c.exported ? (c.isDefault ? 'export default ' : 'export ') : '';
+    lines.push(`${exp}class ${c.name} extends ${Component}<${sigName}> {`);
+    const members: string[] = [];
+    if (this.usesStore) {
+      if (gts) {
+        const service = this.m.use('@ember/service', 'service');
+        const Store = this.m.useType('@warp-drive/core', 'Store');
+        members.push(`@${service} declare store: ${Store};`);
+      } else {
+        const storeFor = this.m.rt('storeFor');
+        members.push(`get store() {\n  return ${storeFor}(this);\n}`);
+      }
+    }
+    members.push(...this.classMembers, ...this.helpers);
+    if (gts) members.push(`<template>\n${indent(tpl, '  ')}\n</template>`);
+    lines.push(members.map((m) => indent(m, '  ')).join('\n\n'));
+    lines.push('}');
+    if (!gts) {
+      const template = this.m.use('@ember/template-compiler/runtime', 'template', '__template');
+      const scope = [...this.templateScope].sort();
+      lines.push('');
+      lines.push(
+        `${template}(${JSON.stringify(tpl)}, {\n  component: ${c.name},\n  scope: () => ({ ${scope.join(', ')} }),\n});`,
+      );
+    }
+    return lines.join('\n');
+  }
+
+}
+
+const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
+
+function merge(into: RenderOut, from: RenderOut) {
+  into.tpl += from.tpl;
+  for (const [k, v] of from.pending) if (!into.pending.has(k)) into.pending.set(k, v);
+  for (const [k, v] of from.errors) if (!into.errors.has(k)) into.errors.set(k, v);
+}
+
+function literal(ast: any): string | null {
+  switch (ast.type) {
+    case 'StringLiteral':
+      return /["\\\n]/.test(ast.value) ? null : JSON.stringify(ast.value);
+    case 'NumericLiteral':
+      return String(ast.value);
+    case 'BooleanLiteral':
+      return String(ast.value);
+    case 'NullLiteral':
+      return 'null';
+    case 'Identifier':
+      return ast.name === 'undefined' ? 'undefined' : null;
+    default:
+      return null;
+  }
+}
+
+function wrapForArrow(code: string): string {
+  return code.trimStart().startsWith('{') ? `(${code})` : code;
+}
+
+function escapeText(text: string): string {
+  return text.replace(/\{\{/g, '\\{{');
+}
+
+function indent(text: string, pad: string): string {
+  return text
+    .split('\n')
+    .map((l) => (l ? pad + l : l))
+    .join('\n');
+}
+
+function tidyTemplate(tpl: string): string {
+  return tpl.trim();
+}
+
+export { RESERVED };
+export type { MemberInfo };

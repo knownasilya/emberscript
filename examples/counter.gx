@@ -1,0 +1,16 @@
+// A counter: one source, two equations, and handlers that write the source.
+export default component Counter() {
+  source count: number := 0
+  double = count * 2
+  parity = count % 2 === 0 ? 'even' : 'odd'
+
+  <div class="counter">
+    <button onClick={() => { count := count - 1 }}>-</button>
+    <output>{count}</output>
+    <button onClick={() => { count := count + 1 }}>+</button>
+    <p>Double is {double}, and {count} is {parity}.</p>
+    {if count > 5 {
+      <p class="warning">That's a lot of clicking.</p>
+    }}
+  </div>
+}

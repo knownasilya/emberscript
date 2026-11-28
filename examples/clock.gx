@@ -1,0 +1,18 @@
+// An effect runs after render when the values it lists change, and once on
+// first render. Returning a function cleans up before the next run.
+export default component Clock() {
+  source now := new Date()
+  source running := true
+  time = now.toLocaleTimeString()
+
+  effect (running) {
+    if (!running) return
+    const id = setInterval(() => { now := new Date() }, 1000)
+    return () => clearInterval(id)
+  }
+
+  <div class="clock">
+    <p class="big">{time}</p>
+    <button onClick={() => { running := !running }}>{running ? 'Pause' : 'Resume'}</button>
+  </div>
+}
