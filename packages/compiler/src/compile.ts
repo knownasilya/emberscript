@@ -128,7 +128,7 @@ class ModuleGen {
     const taken = new Set<string>();
     for (const item of mod.items) {
       if (item.kind === 'import') for (const n of item.names) taken.add(n.local);
-      if (item.kind === 'fn' || item.kind === 'const' || item.kind === 'component') taken.add(item.name);
+      if (item.kind === 'fn' || item.kind === 'const' || item.kind === 'component' || item.kind === 'cell') taken.add(item.name);
     }
     this.names = new Names(taken);
   }
@@ -179,6 +179,8 @@ class ModuleGen {
         }
       } else if (item.kind === 'fn' || item.kind === 'const' || item.kind === 'component') {
         this.declare(item.name, { kind: 'module', name: item.name }, item.nameSpan.start, item.nameSpan.end);
+      } else if (item.kind === 'cell') {
+        this.declare(item.name, { kind: 'cell', name: item.name }, item.nameSpan.start, item.nameSpan.end);
       }
     }
     const defaults = mod.items.filter((i) => i.kind === 'component' && i.isDefault);
@@ -227,6 +229,14 @@ class ModuleGen {
           const rt = item.returnType ? `: ${item.returnType}` : '';
           const fnBody = isBlock ? r.code : `{\n  return ${r.code};\n}`;
           body.push(`${item.exported && this.target === 'gts' ? 'export ' : ''}function ${item.name}(${item.params.text})${rt} ${fnBody}`);
+          if (item.exported) exports.push(item.name);
+          break;
+        }
+        case 'cell': {
+          const r = walk(item.init, { mode: 'expr', imperative: false, resolve: resolveModule, report: this.report, context: "a shared source's initial value" });
+          const cell = this.rt('cell');
+          const t = item.type ? `<${item.type}>` : '';
+          body.push(`${item.exported && this.target === 'gts' ? 'export ' : ''}const ${item.name} = ${cell}${t}(${r.code});`);
           if (item.exported) exports.push(item.name);
           break;
         }
@@ -388,6 +398,10 @@ class ComponentGen {
     for (const member of c.members) this.emitMember(member);
 
     // The view.
+    if (c.isResource) {
+      if (c.view.length) this.report('RESOURCE_TEMPLATE', 'a resource has no template: it computes a `value`. Use a component to render.', c.nameSpan.start, c.nameSpan.end);
+      if (!this.bindings.has('value')) this.report('RESOURCE_VALUE', `\`${c.name}\` needs a \`value\`: the equation (or source) that \`use(${c.name}, …)\` returns`, c.nameSpan.start, c.nameSpan.end);
+    }
     this.checkStyles(c.view, 0);
     const out = this.renderNodes(c.view, { locals: [] });
     for (const [root, read] of out.pending) {
@@ -421,6 +435,7 @@ class ComponentGen {
         );
       }
     }
+    if (c.isResource) return this.emitResource();
     let tpl = out.tpl + this.effects.map((e) => `{{${e}}}`).join('');
     tpl = tidyTemplate(tpl);
 
@@ -1308,6 +1323,9 @@ class ComponentGen {
         return ['this', n.name, ...segs].join('.');
       case 'local':
         return [n.name, ...segs].join('.');
+      case 'cell':
+        this.templateScope.add(n.name);
+        return [n.name, 'value', ...segs].join('.');
       case 'module':
       case 'module-io':
         this.templateScope.add(n.name);
@@ -1315,6 +1333,27 @@ class ComponentGen {
       default:
         return null;
     }
+  }
+
+  emitResource(): string {
+    const c = this.c;
+    const Resource = this.m.rt('Resource');
+    const args = c.args.length
+      ? `{ ${c.args.map((a) => `${a.name}${a.optional ? '?' : ''}: ${a.type ?? 'unknown'}`).join('; ')} }`
+      : '{}';
+    const tp = c.typeParams ? `<${c.typeParams}>` : '';
+    const exp = this.gts && c.exported ? (c.isDefault ? 'export default ' : 'export ') : '';
+    const members: string[] = [];
+    if (this.usesStore) members.push(`get store() {\n  return ${this.m.rt('storeFor')}(this);\n}`);
+    if (this.usesRouter) members.push(`get router() {\n  return ${this.m.rt('routerFor')}(this);\n}`);
+    members.push(...this.classMembers, ...this.helpers);
+    const run = this.effects.map((e) => `${e};\n`).join('');
+    members.push(`__run() {\n${indent(`${run}return this.value;`, '  ')}\n}`);
+    return [
+      `${exp}class ${c.name}${tp} extends ${Resource}<${args}> {`,
+      members.map((m) => indent(m, '  ')).join('\n\n'),
+      '}',
+    ].join('\n');
   }
 
   emitClass(tpl: string): string {

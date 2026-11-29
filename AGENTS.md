@@ -1,0 +1,91 @@
+# Writing EmberScript (`.gx`): a guide for agents
+
+EmberScript compiles `.gx` files to strict-mode Ember `.gts` components. The checker refuses the common reactivity mistakes, so the fastest loop is: write, run `gx check`, read the codes, fix.
+
+```bash
+npx gx check app --json          # machine-readable diagnostics, each with a title, explanation and fix
+npx gx explain WRITE_OUTSIDE_ACTION
+npx gx compile app/components-gx --out app/components
+```
+
+Every diagnostic has a code. `gx explain CODE` gives the reason and a refused/fixed pair; follow the fixed pattern rather than working around the check.
+
+## The shape of a file
+
+```gx
+import Button from './ui/button'                    // .gts, .gx and npm imports as usual
+import type TrpcService from '../services/trpc'
+
+export source theme := 'light'                       // a cell, shared across components
+
+export default component Profile(@userId: string, @onClose?: () => void) {
+  service trpc: TrpcService                          // @service declare trpc
+
+  source editing := false                            // local state: written with :=
+  source name = user.name                            // follows `user`, holds local edits until it changes
+  user = await trpc.getUser(@userId)                 // loaded; re-requested when @userId changes
+  title = `${user.name} (${theme})`                  // an equation: cached, derived
+
+  action save() drop {                               // drop | restartable | enqueue | keepLatest
+    await trpc.updateUser({ id: @userId, name })
+    editing := false
+  } catch (e) {
+    editing := true
+  }
+
+  <template>
+    {#errored}
+      {#loading}
+        <h2>{title}</h2>
+        <input value={name} {on "input" (e: Event) => { name := (e.target as HTMLInputElement).value }} />
+        <Button @loading={pending(save)} {on "click" () => save()}>Save</Button>
+      {else}
+        <p>Loading…</p>
+      {/loading}
+    {else as |error|}
+      <p>{error.message}</p>
+    {/errored}
+  </template>
+}
+```
+
+Members come before the `<template>`, which is last.
+
+## Rules the checker enforces
+
+- **Only sources are written, with `:=`, in actions, event handlers and effects.** Never in an equation or the template body. `=`/`+=`/`++` are for local `let` variables.
+- **Write the whole source.** `todos := [...todos, t]`, not `todos.push(t)` or `todo.done := true`.
+- **Arguments are read-only.** Call a callback argument, or use `source x = @x` for a local copy that follows it. `source x := @x` copies once and goes stale (`ARG_COPY`).
+- **I/O only in actions, handlers, effects, or as the whole right side of `x = await …`.** No service calls, `fetch` or timers in equations or the template.
+- **`await` is the whole right-hand side.** `user = await …` then `name = user.name`.
+- **Loaded data needs boundaries.** Wrap reads of an `await` value in `{#loading}`, and in `{#errored}` unless it has `catch => fallback`.
+- **Events use `{on "click" f}`**, never `onClick=`.
+- **Show failures.** An action that awaits needs `catch (e) { … }` or a `failure(action)` read in the template.
+- **Forms:** `{on "submit" save}` passes `FormData` and prevents the default; give the action `drop`.
+
+## Choosing the construct
+
+| Need | Use |
+| --- | --- |
+| state the user changes | `source x := …` |
+| state that starts from an argument and follows it | `source x = @arg` |
+| a value computed from others | `x = expr` |
+| server data | `x = await service.call(…)` or `x = await request(findRecord(…))` |
+| a click, submit or other mutation | `action name() { … }` |
+| an instant UI update, rolled back on failure | `guess x := …` inside an action |
+| search-as-you-type | `action search(q) restartable { await sleep(250); … signal … }` or `debounced(q, 250)` |
+| multi-step flows (wizards, dialogs with states) | `machine m = { … }` (XState) |
+| state shared between components | a top-level `source` (cell), or a service |
+| a value with setup and teardown (timers, subscriptions) | `resource R(@a) { … value = … }` and `use(R, { a })` |
+| a DOM side effect | a modifier (`ember-modifier`), or `effect (deps) { … return cleanup }` |
+| something .gx has no syntax for | `{{raw glimmer}}` or `class { … }`, as a last resort (`--strict` refuses them) |
+
+## Template syntax
+
+Glimmer with single braces and JavaScript expressions: `{expr}`, `class="a {b ? 'x' : ''}"`, `{#if a}…{else if b}…{else}…{/if}`, `{#unless}`, `{#each list key="id" as |item i|}…{else}…{/each}`, `{#each-in obj as |k v|}`, `{#let a as |x|}`, `{#in-element el}`, `{yield v to="name"}`, `{#if hasBlock("name")}`, `<:named as |x|>`, `<Comp as |c|>`, `<c.Part />`, `{outlet}`, `{!-- comment --}`, `\{` for a literal brace. `@`-attributes on a component are arguments; the rest go to its `...attributes` element.
+
+## Further reading
+
+- [README.md](README.md): the full language reference.
+- [docs/design.md](docs/design.md): how it compiles.
+- [examples/](examples): one file per feature. `examples/mistakes.gx` shows what the checker refuses.

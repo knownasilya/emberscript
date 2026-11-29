@@ -82,6 +82,25 @@ Every action runs through the runtime's `action(owner, name, fn)`. It creates a 
 
 If the body throws, the undos run newest first and the error is recorded and rethrown. The wrapper also attaches a handler that logs the error, so a click handler that doesn't await the action doesn't produce an unhandled rejection.
 
+## Concurrency
+
+WarpDrive dedupes and caches requests, but it has no notion of a user action, so actions carry their own concurrency, in the style of ember-concurrency. Each run gets a `Transaction` with an `AbortController`. The policy decides what a new run does while one is running:
+
+- **`drop`** ignores the new run.
+- **`restartable`** cancels the running one.
+- **`enqueue`** waits for the running one to finish.
+- **`keepLatest`** waits, keeping only the newest of the runs that are waiting.
+
+Cancellation works at `await` points. Each top-level `await X` in an action body compiles to `await __t.step(X)`, which throws `Cancelled` if the run was cancelled while `X` was pending, so nothing after it runs. `signal` is the run's `AbortSignal`, for `fetch` and services that accept one, and `sleep(ms)` is a cancellable delay, which makes a debounce out of `restartable` plus `sleep`. A cancelled run is not a failure: its guesses are undone, but `failure(a)` and `catch` do not see it. Runs start on the next microtask, so an action called during render (from a modifier, say) doesn't write tracked state in the same render, and every run is cancelled when the component is destroyed.
+
+## Cells and resources
+
+A top-level `source` compiles to a module constant, `const n = cell(0)`, a `trackedObject({ value })`. The walker gives it the binding kind `cell`: reads become `n.value`, writes become `n.value = …` under the same rules as component sources, and the template refers to it through the module scope.
+
+A `resource` is checked like a component (sources, equations, effects, services, the purity rules) and emitted as a class extending the runtime's `Resource`. Its constructor takes the owning component and a function returning its arguments, so `this.args.x` stays live. It copies the owner (for services and the store) and registers itself as a destroyable child, so destroying the component destroys the resource and runs its effects' cleanups. Instead of a template, the class gets `__run()`, which reads the effect getters (scheduling them, as `{{this.__effectN}}` does in a component's template) and returns `this.value`.
+
+`use(R, args)` compiles to `use(this, "use@<offset>", R, () => args)`. The key identifies the call site, so a component holds one instance per `use`. Because the call sits in a cached getter, reading the resource's `value` tracks its sources, and a change re-runs only `__run()`, not the constructor.
+
 ## Styles
 
 A scoped `<style>` has to be at the top level of the view, because that's where ember-scoped-css looks for it. For `.gts` it is emitted as `<style scoped>`, and ember-scoped-css renames classes and scopes element selectors at build time. For the `runtime` target, `scopeCss()` does the same job in the compiler. It picks a class from a hash of the component's name and CSS, adds that class to every compound selector (before any pseudo-element, unwrapping `:global(…)`), and recurses into `@media`, `@supports`, `@layer` and `@container`. The code generator adds the class to every HTML element the component renders. The two schemes differ in detail (ember-scoped-css renames classes rather than adding one), but both scope by component.
@@ -98,7 +117,7 @@ The view lowers to a strict-mode Glimmer template:
   - A getter (`get __e1() { … }`) when the expression uses no block locals.
   - An arrow field when the expression is itself a function, such as an event handler.
   - A helper that takes the locals (`__e2 = (todo) => …`, invoked as `(this.__e2 todo)`) when it uses `{#each}` or `{#errored}` locals.
-- **`if` conditions** go through `truthy` (or `!!` in a getter), so that `[]` is truthy as in JavaScript. In `{{#if}}`, Glimmer treats an empty array as false.
+- **`if` conditions** go through `truthy` (or `!!` in a getter), so that `[]` is truthy as in JavaScript. In `{{#if}}`, Glimmer treats an empty array as false. When the condition's declared type can't be an array (an argument typed `Church | null`, say), it is passed to `{{#if}}` directly, so Glint narrows it inside the block.
 
 ## Targets
 

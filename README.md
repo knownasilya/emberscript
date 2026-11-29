@@ -413,6 +413,39 @@ effect (running) {
 
 An effect runs after rendering: once on first render, then whenever one of the listed values changes. If it returns a function, that function runs before the next run and when the component is destroyed. Reach for an effect last; most things are equations or actions.
 
+### Cells and resources
+
+These follow [ember-resources](https://github.com/NullVoxPopuli/ember-resources). A `source` at the top level of a file is a **cell**: one value shared by every component that reads it, in this module or any module that imports it. It follows the same rules as a component's sources: write it with `:=`, only in actions, handlers and effects, and write the whole value.
+
+```gx
+export source hour12 := false      // a cell; `import { hour12 } from './clock.gx'` shares it
+```
+
+A **resource** is a component without a template. It has sources, equations, effects and services like a component, and it computes a `value`. A component reads it with `use`:
+
+```gx
+export resource Clock(@locale: string, @zone: string) {
+  source now := new Date()
+  effect () {
+    const id = setInterval(() => { now := new Date() }, 1000)
+    return () => clearInterval(id)
+  }
+  value = now.toLocaleTimeString(@locale, { hour12, timeZone: @zone })
+}
+
+component CityTime(@city: string, @zone: string) {
+  time = use(Clock, { locale: 'en-GB', zone: @zone })
+  <template><li>{@city} {time}</li></template>
+}
+```
+
+- **Lifetime.** The resource is created the first time the component reads it and destroyed with the component, so its effects' cleanups run then: remove a `CityTime` and its timer stops.
+- **Arguments stay live.** `use` passes its arguments as a function, so `@zone` changing updates the resource without re-creating it.
+- **Owner.** A resource has the component's owner, so `service` members and `request(…)` work inside it.
+- **Checks.** A resource without a `value` is refused (`RESOURCE_VALUE`), as is one with a template (`RESOURCE_TEMPLATE`).
+
+`resource` compiles to a class extending `Resource` from `@emberscript/runtime`, and `use(R, args)` to `use(this, key, R, () => args)`, which keeps one instance per component and call site. See [`examples/resources.gx`](examples/resources.gx).
+
 ### The view
 
 The view is a Glimmer template inside `<template>…</template>`, written with single braces, and the expressions in it are JavaScript:
@@ -522,6 +555,33 @@ They compile to the `router` service (`@service('router')`), and their names fol
 
 [`examples/routing/`](examples/routing) is a small routed blog: a layout with `{outlet}`, a list, and a post page that follows `@model` between posts. The playground runs it at `/demo`.
 
+### Everything Ember can express
+
+A `.gx` component compiles to an ordinary Glimmer component, and anything a `.gts` component can do has a `.gx` spelling:
+
+| Ember | `.gx` |
+| --- | --- |
+| `@tracked`, `@cached` getters | `source x := …`, `x = …` |
+| arguments, `Signature` | `component C(@a: T, @b?: U)`; generics with `component List<T>(@items: T[])` |
+| `{{yield x to="name"}}`, `has-block` | `{yield x to="name"}`, `{#if hasBlock("name")}` |
+| named blocks, block params | `<:header>…</:header>`, `<Comp as \|x\|>`, `<:default as \|x i\|>` |
+| contextual components | `{yield { Field }}` and `<f.Field />`; `<this.X>` and `<@x>` tags |
+| `{{#let}}`, `{{#each-in}}`, `{{#in-element}}` | `{#let a as \|x\|}`, `{#each-in obj as \|k v\|}`, `{#in-element target}` |
+| modifiers (`ember-modifier`, `on`) | `<div {autofocus}>`, `{on "click" f}` (also on components) |
+| services | `service trpc: TrpcService` (or `= 'registry-name'`) |
+| `ember-concurrency` tasks | actions with `drop`, `restartable`, `enqueue`, `keepLatest` |
+| `ember-resources` cells and resources | top-level `source`, `resource`, `use` |
+| tracked collections, `linked` state | `source x = @arg` (follows an argument, holds local writes) |
+| routes, `LinkTo`, `{{outlet}}` | route templates as `.gx`, `urlFor`, `isActive`, `navigate`, `{outlet}` |
+| destructors, `did-insert` | `effect (deps) { … return cleanup }`, modifiers |
+
+Two escape hatches cover the rest, passed through as written:
+
+- **Raw Glimmer:** `{{if clicks "yes" "no"}}`, `{{#my-helper …}}…{{/my-helper}}` and `{{…}}` modifiers. The checker resolves names inside (so `clicks` becomes `this.clicks`) and still counts reads of loading data.
+- **Raw class members:** `class { @tracked clicks = 0; bump = () => { this.clicks++ } }` inside a component. Its members are visible to the template and the rest of the component. Decorators there need the `.gts` target (`RAW_DECORATOR` in the runtime target).
+
+`gx check --strict` (and `compile --strict`) turns both into errors (`RAW_GLIMMER`, `RAW_CLASS`), for codebases that want everything checked. [`examples/ember-features.gx`](examples/ember-features.gx) uses all of the above.
+
 ### I/O and purity
 
 Imports are I/O unless they are marked `pure`, or come from `@warp-drive/utilities` or another `.gx` file. Calls to I/O, to actions, and to `fetch`, `setTimeout` and the like are allowed only in actions, event handlers and effects, or as the awaited call of `x = await …`. A `fn` is always pure.
@@ -549,6 +609,17 @@ Imports are I/O unless they are marked `pure`, or come from `@warp-drive/utiliti
 | `STYLE_PLACEMENT` | A scoped `<style>` that isn't at the top level of the view |
 | `RESERVED_NAME`, `DUPLICATE_NAME` | Names the generated class needs (`args`, `store`, `__*`), or the same name defined twice |
 | `THIS`, `TYPE_AS_VALUE`, `MISMATCHED_BLOCK`, `UNKNOWN_BLOCK`, `EACH_SYNTAX`, `SYNTAX`, … | Smaller structural errors |
+
+It also warns about code that compiles but is probably a bug:
+
+| Warning | Meaning |
+| --- | --- |
+| `ARG_COPY` | `source x := @arg` copies the argument once and goes stale; `source x = @arg` follows it |
+| `UNHANDLED_ACTION_FAILURE` | an action awaits something that can fail, with no `catch` and no `failure(action)` shown |
+| `SUBMIT_WITHOUT_POLICY` | a form's submit action can run twice; add `drop` |
+| `EFFECT_WRITES_DEP` | an effect writes a value it reacts to, so it re-runs itself |
+
+Every diagnostic ends with `help: gx explain CODE`. `gx explain CODE` prints why the rule exists with a refused and a fixed example; `gx explain` lists every code; `gx check --json` prints the diagnostics as one JSON array (file, code, severity, message, line, column, plus the title, explanation and fix), for editors and agents.
 
 Type errors are left to TypeScript. The `.gts` output keeps your type annotations, so Glint (`ember-tsc`) checks it like any other component.
 
@@ -641,6 +712,7 @@ packages/compiler   @emberscript/compiler: parser, checker, code generator, `gx`
 packages/runtime    @emberscript/runtime: request state, boundaries, mutations, effects
 playground          Ember + Vite app: editor, preview, mock API
 examples            .gx examples (also used as compiler tests and in the playground)
+AGENTS.md           a guide for coding agents writing .gx
 docs                design notes
 ```
 
@@ -670,7 +742,6 @@ Roadmap:
 - Precise types for imported `.gx` components (a `.d.ts` generated per file instead of `ComponentLike<any>`).
 - Editor support: a language server built from the compiler's diagnostics, and a syntax grammar.
 - `affects x` on an action, to refresh related queries after a mutation without an explicit `refresh(x)`.
-- Named blocks and contextual components.
 - Typed loop variables and better type flow from request builders.
 
 ## License

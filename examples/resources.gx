@@ -1,0 +1,52 @@
+// Cells and resources, after ember-resources.
+//
+// A top-level `source` is a cell: one value shared by every component in the
+// module (and by any module that imports it). Write it with `:=` from actions
+// and handlers, like any source.
+export source hour12 := false
+
+// A resource is a component without a template. It computes a `value`, has
+// effects with cleanup, and lives exactly as long as the component that
+// `use`s it: when that component goes away, its timers stop.
+export resource Clock(@locale: string, @zone: string, @every?: number) {
+  source now := new Date()
+
+  effect (@every) {
+    const id = setInterval(() => { now := new Date() }, @every ?? 1000)
+    return () => clearInterval(id)
+  }
+
+  value = now.toLocaleTimeString(@locale, { hour12, timeZone: @zone })
+}
+
+component CityTime(@city: string, @locale: string, @zone: string) {
+  // Re-created arguments flow in: change @locale and the clock follows.
+  time = use(Clock, { locale: @locale, zone: @zone })
+
+  <template>
+    <li><strong>{@city}</strong> <span class="mono">{time}</span></li>
+  </template>
+}
+
+export default component WorldClock() {
+  source showTokyo := true
+
+  <template>
+    <div class="clock">
+      <ul>
+        <CityTime @city="London" @locale="en-GB" @zone="Europe/London" />
+        <CityTime @city="New York" @locale="en-US" @zone="America/New_York" />
+        {#if showTokyo}
+          <CityTime @city="Tokyo" @locale="ja-JP" @zone="Asia/Tokyo" />
+        {/if}
+      </ul>
+      <label>
+        <input type="checkbox" checked={hour12} {on "change" () => { hour12 := !hour12 }} />
+        12-hour clock (a shared cell: every clock reads it)
+      </label>
+      <button {on "click" () => { showTokyo := !showTokyo }}>
+        {showTokyo ? 'Remove Tokyo (its timer stops)' : 'Add Tokyo'}
+      </button>
+    </div>
+  </template>
+}

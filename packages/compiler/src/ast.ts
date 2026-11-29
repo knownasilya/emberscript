@@ -174,6 +174,8 @@ export interface ComponentItem {
   isDefault: boolean;
   /** Declared `@args`, as in `component Card(@title: string, @count?: number)`. */
   args: ArgDecl[];
+  /** `resource Name(…) { … }`: no template; its result is its `value`. */
+  isResource: boolean;
   /** `component List<T>(…)`: type parameters, as written between the angle brackets. */
   typeParams: string | null;
   members: Member[];
@@ -182,7 +184,18 @@ export interface ComponentItem {
   nameSpan: Span;
 }
 
-export type TopItem = ImportItem | RawItem | FnItem | ConstItem | ComponentItem;
+/** `source name := value` at the top level: one reactive value shared by the module (a cell). */
+export interface CellItem {
+  kind: 'cell';
+  exported: boolean;
+  name: string;
+  type: string | null;
+  init: Src;
+  span: Span;
+  nameSpan: Span;
+}
+
+export type TopItem = ImportItem | RawItem | FnItem | ConstItem | ComponentItem | CellItem;
 
 export interface Module {
   items: TopItem[];

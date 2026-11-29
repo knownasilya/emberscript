@@ -95,6 +95,13 @@ export const CODES: Record<string, CodeInfo> = {
   SIGNAL_OUTSIDE_ACTION: { title: '`signal` is only available in actions', why: 'It is the AbortSignal of the running action, which is cancelled with it.' },
   HAS_BLOCK_IN_CODE: { title: '`hasBlock` works in the template', why: 'Whether a block was passed is a template-level fact: use `{#if hasBlock("name")}`.' },
   RAW_DECORATOR: { title: 'Decorators in `class { }` need a build step', why: 'The in-browser runtime target cannot run decorators; the .gts output can.' },
+  RESOURCE_VALUE: {
+    title: 'A resource needs a `value`',
+    why: '`use(Resource, …)` returns the resource\'s `value`. Without one there is nothing to use.',
+    good: 'resource Clock(@locale: string) {\n  source now := new Date()\n  value = now.toLocaleTimeString(@locale)\n}',
+  },
+  RESOURCE_TEMPLATE: { title: 'A resource has no template', why: 'A resource computes a value with a lifetime; rendering belongs in a component that `use`s it.' },
+  USE_ARGS: { title: '`use(Resource, { …args })`', why: '`use` takes the resource and, optionally, one object of its arguments.' },
   // Warnings: likely bugs.
   ARG_COPY: {
     title: 'A source copies an argument once',

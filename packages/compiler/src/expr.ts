@@ -10,6 +10,7 @@ export type BindingKind =
   | 'machine' // an XState actor run by the component
   | 'service' // an injected Ember service
   | 'raw' // a member of a `class { … }` block
+  | 'cell' // a module-level source, shared by the module's components
   | 'arg' // a component argument, `@name` (resolved by its `@`-prefixed name)
   | 'local' // a markup block local (`for` item/index, `errored` param)
   | 'module' // a pure module-level value: pure import, fn, const, component
@@ -26,7 +27,7 @@ export interface Binding {
 /** Stands in for `@` in argument names while Babel parses the code. */
 const ARG = '\u00aa';
 
-export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate', 'debounced', 'signal', 'sleep', 'hasBlock']);
+export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate', 'debounced', 'signal', 'sleep', 'hasBlock', 'use']);
 
 /** Router built-ins: reactive reads, and `navigate` (a transition, so I/O). */
 const ROUTER_BUILTINS = new Set(['urlFor', 'isActive', 'navigate']);
@@ -269,6 +270,9 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       case 'service':
       case 'raw':
         return `this.${name}`;
+      case 'cell':
+        result.moduleRefs.add(name);
+        return `${name}.value`;
       case 'arg':
         result.reads.push({ name: '@' + name.slice(1), deferred: fnDepth > 0, start: abs(node), end: absEnd(node) });
         return `this.args.${name.slice(1)}`;
@@ -383,6 +387,15 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       visit(target, scope, fnDepth);
       return;
     }
+    if (walrusOp && b.kind === 'cell') {
+      if (isMember) report('MEMBER_WRITE', `write the whole source instead of a part of it: \`${root.name} := { ...${root.name}, … }\``, target);
+      else if (!opts.imperative && fnDepth === 0) report('WRITE_OUTSIDE_ACTION', `\`${root.name}\` is written in ${opts.context ?? 'a derivation'}: writes happen in actions and event handlers`, node);
+      if (!isMember) {
+        result.moduleRefs.add(root.name);
+        edits.push({ start: rel(root), end: root.end - P, text: `${root.name}.value` });
+        return;
+      }
+    }
     if (walrusOp) {
       if (b.kind === 'source') {
         if (isMember) {
@@ -437,6 +450,21 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       const b = resolve(callee.name);
       if (b?.kind === 'builtin') {
         const name = callee.name;
+        if (name === 'use') {
+          // use(Resource, { …args }): the resource's value, owned by this component.
+          const [klass, args] = node.arguments;
+          if (!klass || node.arguments.length > 2) report('USE_ARGS', '`use(Resource, { …arguments })` takes a resource and optionally its arguments', node);
+          result.runtime.add('use');
+          edits.push({ start: rel(callee), end: callee.end - P, text: '__use' });
+          const open = text.indexOf('(', callee.end - P);
+          edits.push({ start: open + 1, end: open + 1, text: `this, ${JSON.stringify(`use@${abs(node)}`)}, ` });
+          if (args) {
+            edits.push({ start: rel(args), end: rel(args), text: '() => (' });
+            edits.push({ start: args.end - P, end: args.end - P, text: ')' });
+          }
+          for (const a of node.arguments) visit(a, scope, fnDepth);
+          return;
+        }
         if (name === 'hasBlock') {
           report('HAS_BLOCK_IN_CODE', '`hasBlock(…)` only works directly in the template, e.g. `{#if hasBlock("icon")}`', node);
           return;
@@ -556,6 +584,9 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       if (b?.kind === 'source') {
         result.writes.push(left.name);
         edits.push({ start: rel(left), end: between.end, text: `__t.source(this, ${JSON.stringify(left.name)}, ` });
+      } else if (b?.kind === 'cell') {
+        result.moduleRefs.add(left.name);
+        edits.push({ start: rel(left), end: between.end, text: `__t.source(${left.name}, "value", ` });
       } else if (b?.kind === 'await') {
         edits.push({
           start: rel(left),

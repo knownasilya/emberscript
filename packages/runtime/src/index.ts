@@ -6,8 +6,8 @@
  * into a reactive async state, combining states for `loading` / `errored`
  * boundaries, effects, and the `save` / `create` / `destroy` mutations.
  */
-import { getOwner } from '@ember/owner';
-import { registerDestructor } from '@ember/destroyable';
+import { getOwner, setOwner } from '@ember/owner';
+import { associateDestroyableChild, destroy, isDestroying, registerDestructor } from '@ember/destroyable';
 import { trackedMap, trackedObject } from '@ember/reactive/collections';
 import { createCache, getValue } from '@glimmer/tracking/primitives/cache';
 
@@ -552,4 +552,51 @@ export function submit(fn: (data: FormData, event: SubmitEvent) => unknown): (ev
     event.preventDefault();
     void fn(new FormData(event.currentTarget as HTMLFormElement), event);
   };
+}
+
+// ---------------------------------------------------------------------------
+// Resources: `resource Name(@args) { … value = … }`, read with `use(Name, { … })`
+
+/**
+ * A value with a lifetime. It lives as long as the component that `use`s it,
+ * sees that component's services, and cleans up its effects when it goes.
+ */
+export class Resource<Args extends object = object> {
+  #args: () => Args;
+  constructor(owner: object, args: () => Args) {
+    this.#args = args;
+    const o = getOwner(owner);
+    if (o) setOwner(this, o);
+    associateDestroyableChild(owner, this);
+  }
+  get args(): Args {
+    return this.#args();
+  }
+  get isDestroying(): boolean {
+    return isDestroying(this);
+  }
+  /** Overridden by each resource: runs its effects and returns its value. */
+  __run(): unknown {
+    return undefined;
+  }
+}
+
+const used = new WeakMap<object, Map<string, Resource>>();
+
+/** The value of resource `Klass`, created the first time `owner` reads it at `key`. */
+export function use<R extends Resource<any>>(
+  owner: object,
+  key: string,
+  Klass: new (owner: object, args: () => R['args']) => R,
+  args?: () => R['args'],
+): ReturnType<R['__run']> {
+  let map = used.get(owner);
+  if (!map) used.set(owner, (map = new Map()));
+  let instance = map.get(key) as R | undefined;
+  if (!instance || (instance.constructor as unknown) !== Klass) {
+    if (instance) destroy(instance);
+    instance = new Klass(owner, args ?? (() => ({}) as R['args']));
+    map.set(key, instance);
+  }
+  return instance.__run() as ReturnType<R['__run']>;
 }

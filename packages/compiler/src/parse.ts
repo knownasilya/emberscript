@@ -6,6 +6,7 @@ import type {
   Modifier,
   AwaitMember,
   ComponentItem,
+  CellItem,
   ConstItem,
   EffectMember,
   EquationMember,
@@ -32,7 +33,7 @@ import {
   wordAt,
 } from './scan.js';
 
-const TOP_WORDS = ['import', 'export', 'component', 'fn', 'const', 'type', 'interface'];
+const TOP_WORDS = ['import', 'export', 'component', 'resource', 'source', 'fn', 'const', 'type', 'interface'];
 const VOID_ELEMENTS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr',
 ]);
@@ -104,7 +105,11 @@ class Parser {
           isDefault = true;
           j = skipTrivia(src, j + 7);
         }
-        if (wordAt(src, j, 'component')) {
+        if (wordAt(src, j, 'source') && !isDefault) {
+          const item = this.cell(start, j, true);
+          items.push(item);
+          i = item.span.end;
+        } else if (wordAt(src, j, 'component') || wordAt(src, j, 'resource')) {
           const item = this.component(start, j, true, isDefault);
           items.push(item);
           i = item.span.end;
@@ -123,9 +128,13 @@ class Parser {
           items.push({ kind: 'raw', text: src.slice(start, end).trim(), span: { start, end } });
           i = end;
         } else {
-          this.fail('UNSUPPORTED_EXPORT', 'expected `component`, `fn`, `const`, `type` or `interface` after `export`', j);
+          this.fail('UNSUPPORTED_EXPORT', 'expected `component`, `resource`, `source`, `fn`, `const`, `type` or `interface` after `export`', j);
         }
-      } else if (wordAt(src, i, 'component')) {
+      } else if (wordAt(src, i, 'source')) {
+        const item = this.cell(start, i, false);
+        items.push(item);
+        i = item.span.end;
+      } else if (wordAt(src, i, 'component') || wordAt(src, i, 'resource')) {
         const item = this.component(start, i, false, false);
         items.push(item);
         i = item.span.end;
@@ -210,6 +219,27 @@ class Parser {
     return { kind: 'fn', exported, name, params, returnType, body, span: { start, end: bodyEnd }, nameSpan: { start: nameStart, end: nameEnd } };
   }
 
+  private cell(start: number, at: number, exported: boolean): CellItem {
+    const src = this.src;
+    let i = skipTrivia(src, this.expectWord(at, 'source'));
+    const nameStart = i;
+    const { name, end: nameEnd } = this.ident(i, 'a name');
+    i = skipTrivia(src, nameEnd);
+    let type: string | null = null;
+    if (src[i] === ':' && src[i + 1] !== '=') {
+      const w = findAtDepth0(src, i + 1, (k) => src[k] === ':' && src[k + 1] === '=');
+      if (w === -1) this.fail('SOURCE_SYNTAX', 'shared sources are declared `source name: Type := initial`', i);
+      type = src.slice(i + 1, w).trim();
+      i = w;
+    }
+    if (!(src[i] === ':' && src[i + 1] === '=')) this.fail('SOURCE_SYNTAX', 'shared sources are declared with `:=`, e.g. `source theme := "light"`', i);
+    i = skipTrivia(src, i + 2);
+    const end = readStatementEnd(src, i, this.isTopStart);
+    const init = trimSrc(src, i, end);
+    if (!init.text) this.fail('SOURCE_SYNTAX', 'expected an initial value', i);
+    return { kind: 'cell', exported, name, type, init, span: { start, end }, nameSpan: { start: nameStart, end: nameEnd } };
+  }
+
   private const(start: number, at: number, exported: boolean): ConstItem {
     const src = this.src;
     let i = skipTrivia(src, this.expectWord(at, 'const'));
@@ -233,7 +263,8 @@ class Parser {
 
   private component(start: number, at: number, exported: boolean, isDefault: boolean): ComponentItem {
     const src = this.src;
-    let i = skipTrivia(src, this.expectWord(at, 'component'));
+    const isResource = wordAt(src, at, 'resource');
+    let i = skipTrivia(src, this.expectWord(at, isResource ? 'resource' : 'component'));
     const nameStart = i;
     const { name, end: nameEnd } = this.ident(i, 'a component name');
     if (!/^[A-Z]/.test(name)) this.fail('COMPONENT_NAME', `component names start with a capital letter: \`${name}\``, nameStart, nameEnd);
@@ -282,6 +313,7 @@ class Parser {
       exported,
       isDefault,
       args,
+      isResource,
       typeParams,
       members,
       view,

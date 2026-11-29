@@ -572,6 +572,31 @@ describe('footgun warnings', () => {
   it('EFFECT_WRITES_DEP', () => expect(warns(comp('  source n := 0\n  effect (n) { n := n + 1 }\n<p />'))).toEqual(['EFFECT_WRITES_DEP']));
 });
 
+describe('cells and resources', () => {
+  it('a top-level source is a shared cell', () => {
+    const out = gts("export source n := 0\nexport default component A() {\n  <template><button {on \"click\" () => { n := n + 1 }}>{n}</button></template>\n}\n");
+    expect(out).toContain('export const n = __cell(0);');
+    expect(out).toContain('n.value = n.value + 1');
+    expect(out).toContain('{{n.value}}');
+  });
+  it('cells are written in actions and handlers only', () => {
+    expect(codes('source n := 0\nexport default component A() {\n  m = (n := 1)\n  <template>{m}</template>\n}\n')).toContain('WRITE_OUTSIDE_ACTION');
+    expect(codes('source n := { a: 1 }\nexport default component A() {\n  action f() { n.a := 2 }\n  <template><p /></template>\n}\n')).toContain('MEMBER_WRITE');
+  });
+  it('a resource compiles to a class with __run and no template', () => {
+    const out = gts('resource Tick(@ms: number) {\n  source n := 0\n  effect (@ms) {\n    const id = setInterval(() => { n := n + 1 }, @ms)\n    return () => clearInterval(id)\n  }\n  value = n\n}\nexport default component A() {\n  t = use(Tick, { ms: 10 })\n  <template>{t}</template>\n}\n');
+    expect(out).toContain('class Tick extends __Resource<{ ms: number }>');
+    expect(out).toMatch(/__run\(\) \{\s*this\.__effect1;\s*return this\.value;/);
+    expect(out).toContain('__use(this, "use@');
+    expect(out).toContain('Tick, () => ({ ms: 10 })');
+    expect(out).not.toMatch(/class Tick[^]*<template>[^]*class A/);
+  });
+  it('RESOURCE_VALUE and RESOURCE_TEMPLATE', () => {
+    expect(codes('resource R() {\n  source n := 0\n}\n')).toContain('RESOURCE_VALUE');
+    expect(codes('resource R() {\n  value = 1\n  <template><p /></template>\n}\n')).toContain('RESOURCE_TEMPLATE');
+  });
+});
+
 describe('scoped styles', () => {
   const src = 'export default component Card() {\n  <template>\n    <div class="card"><h3>Hi</h3></div>\n    <style>\n      .card h3 { color: red; }\n    </style>\n  </template>\n}';
 
