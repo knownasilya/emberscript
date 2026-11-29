@@ -1,5 +1,6 @@
 // Compiled from ../../../../examples/todos.gx by EmberScript. Do not edit.
-import { actionFailure as __actionFailure, create as __create, save as __save, destroy as __destroy, request as __request, when as __when, state as __state, value as __value, settle as __settle, guessed as __guessed, action as __action, actionPending as __actionPending, truthy, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
+import { actionFailure as __actionFailure, when as __when, value as __value, settle as __settle, guessed as __guessed, action as __action, actionPending as __actionPending, truthy, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
+import { create as __create, guessField as __guessField, save as __save, destroy as __destroy, request as __request, requestState as __requestState } from '@emberscript/runtime/warp-drive';
 import { tracked, cached } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
@@ -29,7 +30,7 @@ export default class Todos extends Component<TodosSignature> {
   }
 
   get __todos_s(): AsyncState {
-    return __settle(this, "todos", this.__todos_v, __state(this.__todos_q, 'request'));
+    return __settle(this, "todos", this.__todos_v, __requestState(this.__todos_q));
   }
 
   get todos(): Todo[] {
@@ -58,18 +59,18 @@ export default class Todos extends Component<TodosSignature> {
       __t.source(this, "draft", '')
       // Shown until the new list arrives from the server.
       __t.binding(this, "todos", () => this.__todos_q, [...this.todos, { id: `new-${Date.now()}`, title, done: false }])
-      await __create(this.store, 'todo', { title, done: false })
+      await __t.step(__create(this.store, 'todo', { title, done: false }))
       this.__refresh_todos()
     }, () => [this.__todos_q]);
 
   toggle = __action(this, "toggle", async (__t: Transaction, todo: Todo) => {
-      __t.field(this.store, todo, "done", !todo.done)
-      await __save(this.store, todo, { done: todo.done })
+      __guessField(__t, this.store, todo, "done", !todo.done)
+      await __t.step(__save(this.store, todo, { done: todo.done }))
     });
 
   remove = __action(this, "remove", async (__t: Transaction, todo: Todo) => {
       __t.binding(this, "todos", () => this.__todos_q, this.todos.filter((t) => t.id !== todo.id))
-      await __destroy(this.store, todo)
+      await __t.step(__destroy(this.store, todo))
       this.__refresh_todos()
     }, () => [this.__todos_q]);
 

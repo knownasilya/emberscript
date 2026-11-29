@@ -1,0 +1,51 @@
+// Services, concurrency and forms. `search` is restartable: each keystroke
+// cancels the run in progress (watch the log: older calls are aborted), and
+// `sleep` inside it debounces. `save` uses drop, so a double-clicked submit
+// saves once, and its catch block turns a failure into a message.
+import type DirectoryService from '../services/directory'
+
+type Church = { id: string; name: string; city: string }
+
+export default component Directory() {
+  service directory: DirectoryService
+
+  source query := ''
+  source results: Church[] := []
+  source saved := 0
+  source message := ''
+
+  action search(text: string) restartable {
+    query := text
+    await sleep(250)
+    results := await directory.search(text, signal)
+  }
+
+  action save(form: FormData) drop {
+    message := ''
+    saved := await directory.saveNote(String(form.get('note') ?? ''), signal)
+  } catch (error) {
+    message := `Couldn't save: ${error.message}`
+  }
+
+  <template>
+    <div class="directory">
+      <input type="search" placeholder="Search churches" value={query}
+        {on "input" (e: Event) => search((e.target as HTMLInputElement).value)} />
+      <p class="muted">{pending(search) ? 'Searching…' : `${results.length} found`}</p>
+      <ul>
+        {#each results key="id" as |church|}
+          <li>{church.name} <span class="muted">· {church.city}</span></li>
+        {else}
+          <li class="muted">Type to search.</li>
+        {/each}
+      </ul>
+
+      <form {on "submit" save}>
+        <input name="note" placeholder="A note to save" />
+        <button type="submit">{pending(save) ? 'Saving…' : 'Save note'}</button>
+      </form>
+      <p>Notes saved: {saved}</p>
+      {#if message}<p class="error">{message}</p>{/if}
+    </div>
+  </template>
+}

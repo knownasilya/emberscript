@@ -1,5 +1,6 @@
 // Compiled from ../../../../examples/routing/demo/index.gx by EmberScript. Do not edit.
-import { navigate as __navigate, request as __request, when as __when, state as __state, value as __value, settle as __settle, guessed as __guessed, action as __action } from '@emberscript/runtime';
+import { navigate as __navigate, when as __when, value as __value, settle as __settle, guessed as __guessed, action as __action } from '@emberscript/runtime';
+import { request as __request, requestState as __requestState } from '@emberscript/runtime/warp-drive';
 import { tracked, cached } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
@@ -28,7 +29,7 @@ export default class Home extends Component<HomeSignature> {
   }
 
   get __posts_s(): AsyncState {
-    return __settle(this, "posts", this.__posts_v, __state(this.__posts_q, 'request'));
+    return __settle(this, "posts", this.__posts_v, __requestState(this.__posts_q));
   }
 
   get posts(): Post[] {
@@ -41,7 +42,7 @@ export default class Home extends Component<HomeSignature> {
 
   readLatest = __action(this, "readLatest", async (__t: Transaction) => {
       const latest = this.posts.at(-1)
-      if (latest) await __navigate(this.router, 'demo.post', latest.id)
+      if (latest) await __t.step(__navigate(this.router, 'demo.post', latest.id))
     }, () => [this.__posts_q]);
 
   __e1 = () => this.readLatest();

@@ -13,6 +13,7 @@ import type {
   ImportItem,
   ImportName,
   MachineMember,
+  ServiceMember,
   MarkupNode,
   Member,
   Module,
@@ -280,7 +281,7 @@ class Parser {
     const src = this.src;
     const ch = src[j];
     if (ch === '}' || src.startsWith('<template', j)) return true;
-    for (const w of ['source', 'action', 'effect', 'machine']) if (wordAt(src, j, w)) return true;
+    for (const w of ['source', 'action', 'effect', 'machine', 'service']) if (wordAt(src, j, w)) return true;
     const name = readIdent(src, j);
     if (!name) return false;
     const k = skipInlineTrivia(src, j + name.length);
@@ -320,6 +321,7 @@ class Parser {
       if (wordAt(src, i, 'source')) m = this.source(i);
       else if (wordAt(src, i, 'action')) m = this.action(i);
       else if (wordAt(src, i, 'effect')) m = this.effect(i);
+      else if (wordAt(src, i, 'service') && /^service\s+[A-Za-z_$]/.test(src.slice(i, i + 40))) m = this.service(i);
       else if (wordAt(src, i, 'machine') && /^machine\s+[A-Za-z_$]/.test(src.slice(i, i + 40))) m = this.machine(i);
       else if (readIdent(src, i)) m = this.equation(i);
       else this.fail('UNEXPECTED', 'expected `source`, `action`, `effect`, an equation (`name = …`) or the `<template>`', i);
@@ -335,20 +337,22 @@ class Parser {
     const { name, end: nameEnd } = this.ident(i, 'a source name');
     i = skipTrivia(src, nameEnd);
     let type: string | null = null;
+    const isOp = (k: number) => (src[k] === ':' && src[k + 1] === '=') || isPlainEquals(src, k);
     if (src[i] === ':' && src[i + 1] !== '=') {
-      const w = findAtDepth0(src, i + 1, (k) => src[k] === ':' && src[k + 1] === '=');
-      if (w === -1) this.fail('SOURCE_SYNTAX', 'sources are declared `source name: Type := initial`', i);
+      const w = findAtDepth0(src, i + 1, isOp);
+      if (w === -1) this.fail('SOURCE_SYNTAX', 'sources are declared `source name: Type := initial` (or `= linked` to follow a value)', i);
       type = src.slice(i + 1, w).trim();
       i = w;
     }
-    if (!(src[i] === ':' && src[i + 1] === '=')) {
-      this.fail('SOURCE_SYNTAX', 'sources are declared with `:=`, e.g. `source count := 0`', i);
+    const linked = isPlainEquals(src, i);
+    if (!linked && !(src[i] === ':' && src[i + 1] === '=')) {
+      this.fail('SOURCE_SYNTAX', 'sources are declared with `:=` (`source count := 0`), or `=` to follow a value (`source status = @status`)', i);
     }
-    i = skipTrivia(src, i + 2);
+    i = skipTrivia(src, i + (linked ? 1 : 2));
     const end = readStatementEnd(src, i, this.isMemberStart);
     const init = trimSrc(src, i, end);
     if (!init.text) this.fail('SOURCE_SYNTAX', 'expected an initial value', i);
-    return { kind: 'source', name, type, init, span: { start, end }, nameSpan: { start: nameStart, end: nameEnd } };
+    return { kind: 'source', name, type, init, linked, span: { start, end }, nameSpan: { start: nameStart, end: nameEnd } };
   }
 
   private equation(start: number): EquationMember | AwaitMember {
@@ -427,6 +431,7 @@ class Parser {
 
   private action(start: number): ActionMember {
     const src = this.src;
+    this.lastActionStart = start;
     let i = skipTrivia(src, start + 'action'.length);
     const nameStart = i;
     const { name, end: nameEnd } = this.ident(i, 'an action name');
@@ -435,16 +440,67 @@ class Parser {
     const pEnd = skipBalanced(src, i);
     const params = { text: src.slice(i + 1, pEnd - 1), start: i + 1 };
     i = skipTrivia(src, pEnd);
+    let policy: ActionMember['policy'] = null;
+    const word = readIdent(src, i);
+    if (word) {
+      if (!['drop', 'restartable', 'enqueue', 'keepLatest'].includes(word)) {
+        this.fail('ACTION_POLICY', `\`${word}\` is not a concurrency policy: use drop, restartable, enqueue or keepLatest`, i, i + word.length);
+      }
+      policy = word as ActionMember['policy'];
+      i = skipTrivia(src, i + word.length);
+    }
     if (src[i] !== '{') this.fail('EXPECTED', 'expected `{` to open the action body', i);
     const bEnd = skipBalanced(src, i);
     return {
       kind: 'action',
       name,
       params,
+      policy,
       body: { text: src.slice(i, bEnd), start: i },
-      span: { start, end: bEnd },
+      ...this.actionCatch(bEnd),
       nameSpan: { start: nameStart, end: nameEnd },
     };
+  }
+
+  /** An optional `catch (e) { … }` after an action body. */
+  private actionCatch(after: number): { catchParam: string | null; catchBody: Src | null; span: { start: number; end: number } } & { span: { start: number; end: number } } {
+    const src = this.src;
+    const start = after;
+    const j = skipTrivia(src, after);
+    if (!wordAt(src, j, 'catch')) return { catchParam: null, catchBody: null, span: { start: this.lastActionStart, end: after } };
+    let k = skipTrivia(src, j + 5);
+    let catchParam: string | null = null;
+    if (src[k] === '(') {
+      const pEnd = skipBalanced(src, k);
+      catchParam = src.slice(k + 1, pEnd - 1).trim() || null;
+      if (catchParam && !/^[A-Za-z_$][\w$]*$/.test(catchParam)) this.fail('CATCH_SYNTAX', 'the catch parameter is a single name: `catch (e) { … }`', k + 1, pEnd - 1);
+      k = skipTrivia(src, pEnd);
+    }
+    if (src[k] !== '{') this.fail('CATCH_SYNTAX', 'expected `{` to open the catch block', k);
+    const bEnd = skipBalanced(src, k);
+    void start;
+    return { catchParam, catchBody: { text: src.slice(k, bEnd), start: k }, span: { start: this.lastActionStart, end: bEnd } };
+  }
+
+  private lastActionStart = 0;
+
+  private service(start: number): ServiceMember {
+    const src = this.src;
+    let i = skipTrivia(src, start + 'service'.length);
+    const nameStart = i;
+    const { name, end: nameEnd } = this.ident(i, 'a service name');
+    i = skipTrivia(src, nameEnd);
+    let type: string | null = null;
+    let registryName = name;
+    const end = readStatementEnd(src, i, this.isMemberStart);
+    const rest = src.slice(i, end).trim();
+    if (rest) {
+      const m = /^(?::\s*([\s\S]*?))?\s*(?:=\s*(['"])([\w\-/@]+)\2)?$/.exec(rest);
+      if (!m) this.fail('SERVICE_SYNTAX', "write `service name: Type`, or `service name: Type = 'registry-name'`", i, end);
+      type = m[1]?.trim() || null;
+      if (m[3]) registryName = m[3];
+    }
+    return { kind: 'service', name, type, registryName, span: { start, end }, nameSpan: { start: nameStart, end: nameEnd } };
   }
 
   private effect(start: number): EffectMember {
@@ -544,7 +600,8 @@ class Parser {
     const j = skipTrivia(src, start + 1);
     if (src[j] === '#') return this.block(start, j);
     const inner = src.slice(start + 1, end - 1);
-    if (/^\s*yield\s*$/.test(inner)) return { node: { kind: 'yield', span: { start, end } }, end };
+    const y = /^\s*yield(?:\s+to\s*=\s*(["'])([A-Za-z][\w-]*)\1)?\s*$/.exec(inner);
+    if (y) return { node: { kind: 'yield', to: y[2] ?? null, span: { start, end } }, end };
     if (/^\s*outlet\s*$/.test(inner)) return { node: { kind: 'outlet', span: { start, end } }, end };
     if (!stripComments(inner).trim()) return { node: null, end };
     return { node: { kind: 'expr', expr: trimSrc(src, start + 1, end - 1), span: { start, end } }, end };
@@ -673,12 +730,13 @@ class Parser {
   private element(start: number): MarkupNode {
     const src = this.src;
     let i = start + 1;
-    const m = /^[A-Za-z][\w\-.:]*/.exec(src.slice(i));
+    const m = /^(?::[A-Za-z][\w-]*|[A-Za-z][\w\-.:]*)/.exec(src.slice(i));
     if (!m) this.fail('TAG_NAME', 'expected a tag name after `<`', i);
     const tag = m[0];
     i += tag.length;
     const attrs: Attr[] = [];
     const modifiers: Modifier[] = [];
+    const blockParams: string[] = [];
     let selfClosing = false;
     for (;;) {
       i = skipTrivia(src, i);
@@ -704,6 +762,16 @@ class Parser {
         if (!handler.text) this.fail('EMPTY_EXPRESSION', 'expected a handler after the event name', i);
         modifiers.push({ name: 'on', event: mm[2], handler, span: { start: i, end } });
         i = end;
+        continue;
+      }
+      if (wordAt(src, i, 'as') && src[skipTrivia(src, i + 2)] === '|') {
+        const open = skipTrivia(src, i + 2);
+        const close = src.indexOf('|', open + 1);
+        if (close === -1) this.fail('BLOCK_PARAMS', 'expected a closing `|`', open);
+        const names = src.slice(open + 1, close).trim().split(/[\s,]+/).filter(Boolean);
+        for (const n of names) if (!/^[A-Za-z_$][\w$]*$/.test(n)) this.fail('BLOCK_PARAMS', `\`${n}\` is not a valid name`, open + 1, close);
+        blockParams.push(...names);
+        i = close + 1;
         continue;
       }
       if (src.startsWith('...attributes', i)) {
@@ -757,7 +825,7 @@ class Parser {
       i = skipTrivia(src, i + tag.length);
       i = this.expect(i, '>', `to close \`</${tag}\``);
     }
-    return { kind: 'element', tag, attrs, modifiers, children, span: { start, end: i } };
+    return { kind: 'element', tag, attrs, modifiers, blockParams, children, span: { start, end: i } };
   }
 
   /** A quoted attribute value, which may interpolate `{expr}`s (escape a brace as `\{`). */

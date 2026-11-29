@@ -123,7 +123,7 @@ Check without writing anything (exits non-zero on errors, for CI):
 npx gx check app
 ```
 
-The compiled components import a few helpers from `@emberscript/runtime`, so the app needs that package as a dependency. They also expect a WarpDrive store to be registered as `service:store`. The playground's [`store.ts`](playground/app/services/store.ts) shows a minimal one.
+The compiled components import a few helpers from `@emberscript/runtime`, so the app needs that package as a dependency. Integrations live in their own entry points, so their libraries are only needed when you use them: `@emberscript/runtime/warp-drive` (for `request`, `save`, `create`, `destroy` and record-field guesses, which expect a WarpDrive store registered as `service:store`) and `@emberscript/runtime/xstate` (for `machine`). The playground's [`store.ts`](playground/app/services/store.ts) shows a minimal one.
 
 ### The compiler as a library
 
@@ -186,6 +186,26 @@ A source is state you write. It compiles to a `@tracked` field. You write it wit
 
 You write a source by giving it a whole new value, for example `items := [...items, item]` or `form := { ...form, name }`. Writing part of a source (`items[0] := …`) is refused, because only the source itself is tracked.
 
+**Linked sources.** `source status = @status` (with `=` rather than `:=`) is a source that follows a value: it starts as `@status`, a write holds until `@status` changes, and then it follows `@status` again. Use it for local edits of something passed in, instead of copying arguments into state in a constructor:
+
+```gx
+source membership: Status | null = @profile?.membershipStatus ?? null
+```
+
+### Services: `service name: Type`
+
+```gx
+service trpc: TrpcService
+service toast: ToastService
+service routing: RouterService = 'router'   // a different local name
+```
+
+A service compiles to `@service declare trpc: TrpcService` (with `@service('router')` when the names differ). Calling a service method is I/O, so it happens in actions, handlers and effects, or as the awaited call of an `await` value:
+
+```gx
+options = await trpc.getChurchChangeOptions(@userId) catch => ({ allowed: false, churches: [] })
+```
+
 ### Equations: `name = expression`
 
 ```gx
@@ -209,6 +229,14 @@ avatar = await request(findRecord('image', user.avatarId)) catch (e) => null
 - The request is re-sent whenever its inputs change. In the example above, `posts` waits for `user` to load and re-runs when `user.id` changes.
 - `refresh(user)` re-sends the request and bypasses the cache. While it is in flight, the old value stays on screen.
 - `catch (e) => fallback` handles the failure where the value is loaded, so readers don't need an `errored` boundary.
+- An `await` value always shows the result for its *current* inputs, so a slow old response can never overwrite a newer one.
+
+**Debouncing.** `debounced(value, ms)` is `value`, updated only once it has stopped changing for `ms` milliseconds. Use it to stop a search from loading on every keystroke:
+
+```gx
+source query := ''
+results = await trpc.search(debounced(query.trim(), 200)) catch => []
+```
 
 ### Boundaries: `loading` and `errored`
 
@@ -256,6 +284,38 @@ Mutations through the store:
 | `refresh(x)` | Re-sends the request behind `x = await …` |
 
 Records from requests are read-only. Write them with `save`, not `:=`.
+
+**Handling failure.** `catch` after the body handles the action's failure. The action's guesses are still undone and `failure(action)` still reports the error, but it isn't rethrown or logged:
+
+```gx
+action save() {
+  await trpc.updateUserProfile({ … })
+  toast.show({ title: 'Saved' })
+} catch (e) {
+  toast.show({ title: "We couldn't save that", description: e.message, variant: 'destructive' })
+}
+```
+
+**Forms.** When an action is a form's submit handler, `<form {on "submit" save}>`, it receives the form's `FormData` and the browser's own submit is prevented: `action save(form: FormData) { … form.get('note') … }`.
+
+**Concurrency.** By default, every call starts a new run. A policy after the parameters controls overlapping runs, with the same policies as ember-concurrency:
+
+| Policy | While a run is in progress, a new call… | Use for |
+| --- | --- | --- |
+| `drop` | is ignored | submit buttons (no double saves) |
+| `restartable` | cancels the run in progress and starts over | search as you type |
+| `enqueue` | waits its turn | ordered writes |
+| `keepLatest` | runs once more, with the latest arguments, after the current run | autosave |
+
+```gx
+action search(text: string) restartable {
+  query := text
+  await sleep(250)                                  // a new keystroke cancels this run here
+  results := await trpc.search(text, { signal })    // …or aborts this request
+}
+```
+
+Every `await` in an action is a cancellation point. A cancelled run (restarted, or its component destroyed) stops at its next `await`, aborts the WarpDrive request it was waiting on, undoes its guesses, and isn't reported as a failure. `signal` is the run's `AbortSignal`, for `fetch` and similar APIs, and `sleep(ms)` waits. Running actions are cancelled when their component is destroyed.
 
 ### Optimistic updates: `guess`
 
@@ -381,7 +441,9 @@ The view is a Glimmer template inside `<template>…</template>`, written with s
 | `{#each list key="id" as \|item index\|} … {else} … {/each}` | `{{#each}}` |
 | `{#loading} … {else} … {/loading}` | `{{#if pending}} fallback {{else}} … {{/if}}` |
 | `{#errored} … {else as \|e\|} … {/errored}` | `{{#if error}}{{#let error as \|e\|}} fallback {{/let}}{{else}} … {{/if}}` |
-| `{yield}` | `{{yield}}` |
+| `{yield}` / `{yield to="icon"}` | `{{yield}}` / `{{yield to="icon"}}` |
+| `<Card as \|c\|>`, `<:icon>…</:icon>` | block parameters and named blocks, as in Glimmer |
+| `<Button {on "click" f}>` | modifiers on a component apply to its `...attributes` element |
 | `{!-- comment --}` | (removed) |
 | `\{` | a literal `{` |
 | `<style>` | a scoped stylesheet (see below) |
@@ -479,7 +541,8 @@ Imports are I/O unless they are marked `pure`, or come from `@warp-drive/utiliti
 | `UNHANDLED_FAILURE` | A read of data that can fail, with no `errored` boundary and no `catch` |
 | `CYCLE` | Equations that depend on themselves |
 | `UNKNOWN_NAME`, `UNKNOWN_ARG`, `UNKNOWN_COMPONENT` | A name, `@argument` or tag that isn't defined, declared or imported |
-| `EVENT_ATTRIBUTE`, `ARG_ON_ELEMENT`, `MODIFIER_ON_COMPONENT` | JSX habits: `onClick=` instead of `{on "click" …}`, or arguments and modifiers in the wrong place |
+| `EVENT_ATTRIBUTE`, `ARG_ON_ELEMENT` | JSX habits: `onClick=` instead of `{on "click" …}`, or an `@argument` on an HTML element |
+| `ACTION_POLICY`, `SIGNAL_OUTSIDE_ACTION`, `DEBOUNCED_ARGS` | an unknown concurrency policy, `signal` outside an action, or `debounced` without a delay |
 | `REFRESH_TARGET` | `refresh(x)` where `x` isn't bound with `await` |
 | `GUESS_OUTSIDE_ACTION`, `GUESS_TARGET`, `GUESS_SYNTAX` | `guess` outside an action body, or on something that isn't a source, loaded data or a record field |
 | `ACTION_STATE_TARGET` | `pending(x)` or `failure(x)` where `x` isn't an action |

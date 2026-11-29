@@ -296,7 +296,7 @@ describe('code generation (.gts)', () => {
   it('lowers mutations to runtime helpers that take the store', () => {
     const code = gts(comp('  action add() {\n    await create("todo", { title: "x" })\n  }\n<button {on "click" () => add()}>+</button>'));
     expect(code).toContain('add = __action(this, "add", async (__t: Transaction) => {');
-    expect(code).toContain('await __create(this.store, "todo", { title: "x" })');
+    expect(code).toContain('await __t.step(__create(this.store, "todo", { title: "x" }))');
     expect(code).toMatch(/create as __create/);
   });
 
@@ -325,13 +325,13 @@ describe('optimistic updates', () => {
     expect(code).toContain('go = __action(this, "go", async (__t: Transaction, todo: T) => {');
     expect(code).toContain('__t.source(this, "n", this.n + 1)');
     expect(code).toContain('__t.binding(this, "todos", () => this.__todos_q, this.todos.filter((t) => t !== todo))');
-    expect(code).toContain('__t.field(this.store, todo, "done", !todo.done)');
+    expect(code).toContain('__guessField(__t, this.store, todo, "done", !todo.done)');
     expect(code).toContain("return __guessed(this, \"todos\", () => __value(this.__todos_s, 'request'));");
   });
 
   it('allows a guess on a record passed as an argument', () => {
     const code = gts(comp(`  action go() {\n    guess @todo.done := true\n  }\n<p />`).replace('@onSave: () => void', '@todo: T'));
-    expect(code).toContain('__t.field(this.store, this.args.todo, "done", true)');
+    expect(code).toContain('__guessField(__t, this.store, this.args.todo, "done", true)');
   });
 
   it('exposes pending(action) and failure(action) to the view', () => {
@@ -361,7 +361,7 @@ describe('routing', () => {
     expect(code).toContain("import type RouterService from '@ember/routing/router-service';");
     expect(code).toContain("__isActive(this.router, 'posts')");
     expect(code).toContain("__urlFor(this.router, 'posts')");
-    expect(code).toContain("await __navigate(this.router, 'posts.show', '1')");
+    expect(code).toContain("await __t.step(__navigate(this.router, 'posts.show', '1'))");
     expect(code).toContain('{{outlet}}');
   });
 
@@ -406,6 +406,87 @@ describe('state machines (XState)', () => {
 
   it('does not need loading or error boundaries', () => {
     expect(codes(comp(`  machine light = ${config}\n<p>{light.context}</p>`))).toEqual([]);
+  });
+});
+
+describe('services, linked sources, debouncing, forms and named blocks', () => {
+  it('injects services, including under another local name', () => {
+    const code = gts(comp(`  service trpc: TrpcService\n  service routing: RouterService = 'router'\n  action go() {\n    await trpc.save()\n    routing.refresh()\n  }\n<p />`, "import type TrpcService from './trpc'\nimport type RouterService from '@ember/routing/router-service'"));
+    expect(code).toContain('@service declare trpc: TrpcService;');
+    expect(code).toContain('@service("router") declare routing: RouterService;');
+    expect(code).toContain('await __t.step(this.trpc.save())');
+    expect(code).toContain('this.routing.refresh()');
+  });
+
+  it('treats service calls as I/O except as an awaited value', () => {
+    expect(codes(comp('  service trpc: any\n  x = trpc.load()\n<p>{x}</p>'))).toContain('IO_IN_DERIVATION');
+    const code = gts(comp('  service trpc: any\n  x = await trpc.load(@id) catch => null\n{#loading}<p>{x}</p>{/loading}'));
+    expect(code).toContain('(this.__x_v, this.trpc.load(this.args.id))');
+  });
+
+  it('links a source to a value, so it follows the value until written', () => {
+    const code = gts(comp('  source status: string = @id\n<button {on "click" () => { status := "x" }}>{status}</button>'));
+    expect(code).toContain('__s_status = __linked<string>(() => this.args.id);');
+    expect(code).toContain("set status(value: this['__s_status']['value']) { this.__s_status.value = value; }");
+  });
+
+  it('debounces a value', () => {
+    const code = gts(comp("  source q := ''\n  search = debounced(q.trim(), 200)\n<p>{search}</p>"));
+    expect(code).toMatch(/__debounced\(this, "debounced@\d+", this\.q\.trim\(\), 200\)/);
+  });
+
+  it('handles an action failure with catch', () => {
+    const code = gts(comp('  service toast: any\n  action save() {\n    await fetch("/x")\n  } catch (e) {\n    toast.show(e.message)\n  }\n<p />'));
+    expect(code).toContain('}, undefined, async (e: any) => {');
+    expect(code).toContain('this.toast.show(e.message)');
+  });
+
+  it('passes FormData to an action used as a submit handler', () => {
+    const code = gts(comp('  action save(data: FormData) {}\n<form {on "submit" save}><button type="submit">Go</button></form>'));
+    expect(code).toContain('__e1 = __submit(this.save);');
+    expect(code).toContain('<form {{on "submit" this.__e1}}>');
+  });
+
+  it('passes named blocks and block params through, and yields to named blocks', () => {
+    const code = gts(`
+      component Panel(@title: string) {
+        <template><section><header>{yield to="icon"}</header>{yield}</section></template>
+      }
+      export default component App() {
+        <template><Panel @title="x" as |p|><:icon><b>!</b></:icon></Panel></template>
+      }
+    `);
+    expect(code).toContain('Blocks: { icon: []; default: [] };');
+    expect(code).toContain('{{yield to="icon"}}');
+    expect(code).toContain('<Panel @title="x" as |p|><:icon><b>!</b></:icon></Panel>');
+  });
+
+  it('allows modifiers on components (they apply to ...attributes)', () => {
+    const code = gts(`
+      component Btn() { <template><button ...attributes>{yield}</button></template> }
+      export default component App() { <template><Btn {on "click" () => console.log(1)}>x</Btn></template> }
+    `);
+    expect(code).toContain('<Btn {{on "click" this.__e1}}>x</Btn>');
+  });
+
+  it('keeps type narrowing for typed conditions', () => {
+    const code = gts(comp('<p>{#if @id}{@id.length}{/if}</p>'));
+    expect(code).toContain('{{#if @id}}');
+  });
+});
+
+describe('concurrency', () => {
+  it('compiles a policy and makes each await a cancellation point', () => {
+    const code = gts(comp(`  source q := ''\n  action search() restartable {\n    await sleep(300)\n    await fetch('/s?q=' + q, { signal })\n  }\n<p />`));
+    expect(code).toContain('await __t.step(__sleep(300))');
+    expect(code).toContain("await __t.step(fetch('/s?q=' + this.q, { signal: __t.signal }))");
+    expect(code).toContain('}, undefined, undefined, "restartable");');
+  });
+
+  it('refuses unknown policies and signal outside actions', () => {
+    expect(codes(comp('  action go() sometimes {}\n<p />'))).toEqual(['ACTION_POLICY']);
+    expect(codes(comp('  x = signal\n<p />'))).toContain('SIGNAL_OUTSIDE_ACTION');
+    expect(codes(comp('  x = sleep(5)\n<p />'))).toContain('IO_IN_DERIVATION');
   });
 });
 

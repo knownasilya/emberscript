@@ -4,6 +4,7 @@ import profile from '../../../examples/profile.gx?raw';
 import todos from '../../../examples/todos.gx?raw';
 import clock from '../../../examples/clock.gx?raw';
 import feedback from '../../../examples/feedback.gx?raw';
+import directory from '../../../examples/directory.gx?raw';
 import mistakes from '../../../examples/mistakes.gx?raw';
 
 export interface Example {
@@ -19,5 +20,6 @@ export const EXAMPLES: Example[] = [
   { id: 'todos', title: 'Todos: create, save, destroy', source: todos },
   { id: 'clock', title: 'Effects', source: clock },
   { id: 'feedback', title: 'State machines (XState)', source: feedback },
+  { id: 'directory', title: 'Services and concurrency', source: directory },
   { id: 'mistakes', title: 'What the checker refuses', source: mistakes },
 ];

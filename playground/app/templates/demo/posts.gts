@@ -1,5 +1,6 @@
 // Compiled from ../../../../examples/routing/demo/posts.gx by EmberScript. Do not edit.
-import { request as __request, when as __when, state as __state, value as __value, settle as __settle, guessed as __guessed, urlFor as __urlFor, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
+import { request as __request, requestState as __requestState } from '@emberscript/runtime/warp-drive';
+import { when as __when, value as __value, settle as __settle, guessed as __guessed, urlFor as __urlFor, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
 import { tracked, cached } from '@glimmer/tracking';
 import Component from '@glimmer/component';
 import { service } from '@ember/service';
@@ -29,7 +30,7 @@ export default class Posts extends Component<PostsSignature> {
   }
 
   get __posts_s(): AsyncState {
-    return __settle(this, "posts", this.__posts_v, __state(this.__posts_q, 'request'));
+    return __settle(this, "posts", this.__posts_v, __requestState(this.__posts_q));
   }
 
   get posts(): Post[] {

@@ -14,6 +14,10 @@
     "./xstate": {
       "types": "./dist/xstate.d.ts",
       "import": "./dist/xstate.js"
+    },
+    "./warp-drive": {
+      "types": "./dist/warp-drive.d.ts",
+      "import": "./dist/warp-drive.js"
     }
   },
   "files": [
@@ -48,6 +52,12 @@
   },
   "peerDependenciesMeta": {
     "xstate": {
+      "optional": true
+    },
+    "@warp-drive/core": {
+      "optional": true
+    },
+    "@warp-drive/utilities": {
       "optional": true
     }
   }

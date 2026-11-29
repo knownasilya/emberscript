@@ -73,6 +73,12 @@ export interface SourceMember {
   name: string;
   type: string | null;
   init: Src;
+  /**
+   * `source x = expr` (linked): starts as `expr` and goes back to it whenever
+   * `expr` changes; writes override it until then. `source x := expr` is a
+   * one-time initial value.
+   */
+  linked: boolean;
   span: Span;
   nameSpan: Span;
 }
@@ -104,6 +110,22 @@ export interface ActionMember {
   params: Src;
   /** The body including its braces. */
   body: Src;
+  /** How overlapping runs are handled: `drop`, `restartable`, `enqueue` or `keepLatest` (default: run them all). */
+  policy: 'drop' | 'restartable' | 'enqueue' | 'keepLatest' | null;
+  /** `action f() { … } catch (e) { … }`: handles the action's failure. */
+  catchParam: string | null;
+  catchBody: Src | null;
+  span: Span;
+  nameSpan: Span;
+}
+
+/** `service name: Type` or `service name: Type = 'registry-name'`: an injected Ember service. */
+export interface ServiceMember {
+  kind: 'service';
+  name: string;
+  type: string | null;
+  /** The service's registry name (defaults to `name`). */
+  registryName: string;
   span: Span;
   nameSpan: Span;
 }
@@ -125,7 +147,7 @@ export interface MachineMember {
   nameSpan: Span;
 }
 
-export type Member = SourceMember | EquationMember | AwaitMember | ActionMember | EffectMember | MachineMember;
+export type Member = SourceMember | EquationMember | AwaitMember | ActionMember | EffectMember | MachineMember | ServiceMember;
 
 export interface ArgDecl {
   name: string;
@@ -177,9 +199,12 @@ export interface Modifier {
 
 export interface ElementNode {
   kind: 'element';
+  /** A tag name, a component name, or `:name` for a named block. */
   tag: string;
   attrs: Attr[];
   modifiers: Modifier[];
+  /** `<Comp as |a b|>` or `<:item as |a|>` block parameters. */
+  blockParams: string[];
   children: MarkupNode[];
   span: Span;
 }
@@ -198,6 +223,8 @@ export interface ExprNode {
 
 export interface YieldNode {
   kind: 'yield';
+  /** `{yield to="name"}`: a named block; null for the default block. */
+  to: string | null;
   span: Span;
 }
 

@@ -1,0 +1,243 @@
+// A port of covenantcourtship's app/components/edit-profile/church.gts to
+// EmberScript, as a test of the language on a real component. Same imports,
+// services, markup and behaviour; compare with the original (372 lines).
+import Alert from '../ui/alert'
+import ChurchSummary from '../church-summary'
+import Button from '../ui/button'
+import Card from '../ui/card'
+import Dialog from '../ui/dialog'
+import DialogFooter from '../ui/dialog-footer'
+import EmptyState from '../ui/empty-state'
+import HomeLocation from './home-location'
+import Field from '../ui/field'
+import Icon from '../ui/icon'
+import Input from '../ui/input'
+import SectionHeader from '../ui/section-header'
+import Select from '../ui/select'
+import TagsInput from '../ui/tags-input'
+import type RouterService from '@ember/routing/router-service'
+import type TrpcService from '../../services/trpc'
+import type ToastService from '../../services/toast'
+import type { Church, Profile } from '../../../types/profile'
+
+interface ChurchOption {
+  id: string
+  name: string
+  denomination: string
+  state: string | null
+  county: string | null
+}
+
+type MembershipStatus = 'member' | 'regular-attender' | 'new-attender'
+
+export default component EditProfileChurch(@church: Church | null, @profile: Profile | null, @currentUserId: string) {
+  service trpc: TrpcService
+  service toast: ToastService
+  service routing: RouterService = 'router'
+
+  // Start from the profile, follow it if it changes, and hold edits meanwhile.
+  source membershipStatus: MembershipStatus | null = (@profile?.church_membership_status as MembershipStatus) ?? null
+  source involvement: string[] = @profile?.church_involvement ?? []
+
+  source isChangingChurch := false
+  source churchQuery := ''
+  source selectedChurchId: string | null := null
+  // The search trails typing by a moment.
+  searchQuery = debounced(churchQuery.trim(), 200)
+
+  changeOptions = await trpc.getChurchChangeOptions(@currentUserId) catch => ({ allowed: false, churches: [] as ChurchOption[] })
+  canChangeChurch = changeOptions.allowed
+
+  // Typing searches the directory on the server (#58); with nothing typed
+  // the first churches by name come with `changeOptions`.
+  searchResults = await trpc.getChurchChangeOptions(@currentUserId, searchQuery) catch => ({ allowed: false, churches: [] as ChurchOption[] })
+
+  filteredChurches: ChurchOption[] = (searchQuery ? searchResults.churches : changeOptions.churches)
+    .filter((c: ChurchOption) => c.id !== @church?.id)
+
+  action saveChurchProfile() {
+    await trpc.updateUserProfile({
+      userId: @currentUserId,
+      churchMembershipStatus: membershipStatus,
+      churchInvolvement: involvement,
+    })
+    toast.show({ title: 'Saved', description: 'Your church details are up to date.' })
+  } catch {
+    toast.show({ title: "We couldn't save that", description: 'Please try again.', variant: 'destructive' })
+  }
+
+  action confirmChangeChurch() {
+    if (!selectedChurchId) return
+    await trpc.changeChurch({ userId: @currentUserId, churchId: selectedChurchId })
+    isChangingChurch := false
+    toast.show({ title: 'Church changed', description: "Your new church's elders now oversee your profile." })
+    routing.refresh()
+  } catch (error) {
+    toast.show({
+      title: "We couldn't change your church",
+      description: error instanceof Error ? error.message : 'Please try again.',
+      variant: 'destructive',
+    })
+  }
+
+  <template>
+    {#if @church}
+      <div class="space-y-6">
+        <Card>
+          <SectionHeader
+            @title="Your church"
+            @description="Your church shows on your profile. Its elders oversee your courtship."
+          >
+            <:icon><Icon @name="church" /></:icon>
+          </SectionHeader>
+
+          <div class="panel p-5">
+            <ChurchSummary @church={@church} @link={true}>
+              <:actions>
+                {#errored}
+                  {#loading}
+                    {#if canChangeChurch}
+                      <Button
+                        @variant="outline"
+                        @size="sm"
+                        {on "click" () => { churchQuery := ''; selectedChurchId := null; isChangingChurch := true }}
+                      >
+                        Change church
+                      </Button>
+                    {/if}
+                  {/loading}
+                {/errored}
+              </:actions>
+            </ChurchSummary>
+          </div>
+
+          {#errored}
+            {#loading}
+              {#if canChangeChurch}
+                <p class="mt-3 text-sm text-ink-muted">
+                  Your patriarch's church was set when he invited you. If you attend
+                  a different church, change it here.
+                </p>
+              {/if}
+            {/loading}
+          {/errored}
+        </Card>
+
+        <HomeLocation @currentUserId={@currentUserId} @churchName={@church.name} />
+
+        <Card>
+          <SectionHeader
+            @title="How you take part"
+            @description="Tell other families how you belong to your church."
+            @level={3}
+          />
+          <form {on "submit" saveChurchProfile} class="space-y-5">
+            <Field @label="Membership" @for="churchMembershipStatus">
+              <Select
+                id="churchMembershipStatus"
+                {on "change" (e: Event) => { membershipStatus := ((e.target as HTMLSelectElement).value || null) as MembershipStatus | null }}
+              >
+                <option value="">Choose one</option>
+                <option value="member" selected={membershipStatus === 'member'}>Formal member</option>
+                <option value="regular-attender" selected={membershipStatus === 'regular-attender'}>Regular attender</option>
+                <option value="new-attender" selected={membershipStatus === 'new-attender'}>New attender</option>
+              </Select>
+            </Field>
+
+            <Field
+              @label="Ways you serve"
+              @for="church-involvement-input"
+              @hint="For example: Sunday school, choir, hospitality. Press Enter after each."
+            >
+              <TagsInput
+                @tags={involvement}
+                @onChange={(tags: string[]) => { involvement := tags }}
+                @inputId="church-involvement-input"
+                @placeholder="Add a way you serve"
+              />
+            </Field>
+
+            <div class="flex justify-end">
+              <Button type="submit" @loading={pending(saveChurchProfile)}>
+                {pending(saveChurchProfile) ? 'Saving' : 'Save church details'}
+              </Button>
+            </div>
+          </form>
+        </Card>
+      </div>
+    {else}
+      <EmptyState
+        @title="No church yet"
+        @description="Your church comes from the elder or patriarch who invited you. Ask your church's elders to add you."
+      >
+        <:icon><Icon @name="church" class="!h-7 !w-7" /></:icon>
+      </EmptyState>
+    {/if}
+
+    <Dialog
+      @open={isChangingChurch}
+      @onOpenChange={(open: boolean) => { isChangingChurch := open }}
+      @title="Change your church"
+      @description="Pick the church you attend. Its elders will oversee your profile instead."
+      @size="md"
+    >
+      <Field @label="Search churches" @for="church-search">
+        <Input
+          id="church-search"
+          type="search"
+          placeholder="Name, denomination, county or state"
+          value={churchQuery}
+          {on "input" (e: Event) => { churchQuery := (e.target as HTMLInputElement).value }}
+        />
+      </Field>
+
+      <div class="mt-4 max-h-80 space-y-1.5 overflow-y-auto" role="radiogroup" aria-label="Churches">
+        {#errored}
+          {#loading}
+            {#each filteredChurches as |church|}
+              <label
+                class="flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition-colors
+                  {selectedChurchId === church.id ? 'border-brand bg-brand-soft' : 'border-line hover:bg-surface-sunken'}"
+              >
+                <input
+                  type="radio"
+                  name="new-church"
+                  value={church.id}
+                  checked={selectedChurchId === church.id}
+                  {on "change" () => { selectedChurchId := church.id }}
+                />
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate font-semibold">{church.name}</span>
+                  <span class="block text-sm text-ink-muted">
+                    {church.denomination}{#if church.state} · {#if church.county}{church.county}, {/if}{church.state}{/if}
+                  </span>
+                </span>
+              </label>
+            {else}
+              <p class="py-6 text-center text-sm text-ink-muted">
+                {churchQuery ? 'No church matches that search.' : 'No other churches are in the directory yet.'}
+              </p>
+            {/each}
+          {else}
+            <p class="py-6 text-center text-sm text-ink-muted">Searching…</p>
+          {/loading}
+        {/errored}
+      </div>
+
+      <Alert @tone="warning" class="mt-4">
+        Your current church's elders will no longer oversee your profile.
+      </Alert>
+
+      <DialogFooter>
+        <Button @variant="ghost" {on "click" () => { isChangingChurch := false }}>Cancel</Button>
+        <Button
+          @disabled={!selectedChurchId}
+          @loading={pending(confirmChangeChurch)}
+          {on "click" () => confirmChangeChurch()}
+        >
+          Change church
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  </template>
+}

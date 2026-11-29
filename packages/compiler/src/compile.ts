@@ -42,6 +42,8 @@ const RESERVED = new Set([
 ]);
 
 const RUNTIME_MODULE = '@emberscript/runtime';
+/** Runtime helpers that need WarpDrive; they live in their own entry point. */
+const WARP_DRIVE_HELPERS = new Set(['request', 'requestState', 'save', 'create', 'destroy', 'guessField', 'storeFor']);
 
 interface RawDiag {
   code: string;
@@ -146,7 +148,8 @@ class ModuleGen {
   }
 
   rt(name: string): string {
-    return this.use(RUNTIME_MODULE, name, `__${name}`);
+    const module = WARP_DRIVE_HELPERS.has(name) ? `${RUNTIME_MODULE}/warp-drive` : RUNTIME_MODULE;
+    return this.use(module, name, `__${name}`);
   }
 
   declare(name: string, binding: Binding, start: number, end: number) {
@@ -293,7 +296,8 @@ class ComponentGen {
   counter = 0;
   usesStore = false;
   usesRouter = false;
-  usesChildren = false;
+  /** Blocks this component yields to (`default` for `{yield}`). */
+  blocks = new Set<string>();
   templateScope = new Set<string>();
   pendingRootsMemo = new Map<string, Set<string>>();
   errorRootsMemo = new Map<string, Set<string>>();
@@ -425,7 +429,17 @@ class ComponentGen {
       case 'action': {
         const params = paramNames(member.params, this.report) ?? [];
         const w = this.walk(member.body, { ...base, mode: 'block', imperative: true, guess: true, params, context: 'an action' });
-        this.info.set(member.name, { member, reads: w.reads, walk: w });
+        let catchWalk: WalkResult | undefined;
+        if (member.catchBody) {
+          catchWalk = this.walk(member.catchBody, {
+            ...base,
+            mode: 'block',
+            imperative: true,
+            params: member.catchParam ? [member.catchParam] : [],
+            context: "an action's catch block",
+          });
+        }
+        this.info.set(member.name, { member, reads: w.reads, walk: w, catchWalk });
         this.usesStore ||= w.usesStore;
         break;
       }
@@ -434,9 +448,20 @@ class ComponentGen {
         this.info.set(member.name, { member, reads: w.reads, walk: w });
         break;
       }
+      case 'service':
+        this.info.set(member.name, { member, reads: [] });
+        break;
       case 'effect':
         break;
     }
+  }
+
+  /** Bindings whose value is derived from others: equations, awaits and linked sources. */
+  isDerived(name: string): boolean {
+    const k = this.bindings.get(name)?.kind;
+    if (k === 'equation' || k === 'await') return true;
+    const m = this.info.get(name)?.member;
+    return m?.kind === 'source' && m.linked;
   }
 
   depsOf(name: string): string[] {
@@ -445,10 +470,7 @@ class ComponentGen {
     return info.reads
       .filter((r) => !r.deferred)
       .map((r) => r.name)
-      .filter((n) => {
-        const k = this.bindings.get(n)?.kind;
-        return k === 'equation' || k === 'await';
-      });
+      .filter((n) => this.isDerived(n));
   }
 
   checkCycles() {
@@ -475,7 +497,7 @@ class ComponentGen {
       stack.pop();
       state.set(name, 'done');
     };
-    for (const [name, b] of this.bindings) if (b.kind === 'equation' || b.kind === 'await') visit(name);
+    for (const [name] of this.bindings) if (this.isDerived(name)) visit(name);
   }
 
   /** Every `await` binding that `name` transitively waits for. */
@@ -487,7 +509,7 @@ class ComponentGen {
     seen.add(name);
     const kind = this.bindings.get(name)?.kind;
     if (kind === 'await') out.add(name);
-    if (kind === 'await' || kind === 'equation') for (const d of this.depsOf(name)) for (const r of this.pendingRoots(d, seen)) out.add(r);
+    if (this.isDerived(name)) for (const d of this.depsOf(name)) for (const r of this.pendingRoots(d, seen)) out.add(r);
     this.pendingRootsMemo.set(name, out);
     return out;
   }
@@ -506,7 +528,7 @@ class ComponentGen {
       return out;
     }
     if (kind === 'await') out.add(name);
-    if (kind === 'await' || kind === 'equation') for (const d of this.depsOf(name)) for (const r of this.errorRoots(d, seen)) out.add(r);
+    if (this.isDerived(name)) for (const d of this.depsOf(name)) for (const r of this.errorRoots(d, seen)) out.add(r);
     this.errorRootsMemo.set(name, out);
     return out;
   }
@@ -529,6 +551,18 @@ class ComponentGen {
     switch (member.kind) {
       case 'source': {
         const code = info!.walk!.code;
+        if (member.linked) {
+          // Follows `code` until written; a write holds until `code` changes.
+          const linked = this.m.rt('linked');
+          const t = member.type ? `<${member.type}>` : '';
+          const vt = gts ? `: this['__s_${member.name}']['value']` : '';
+          this.classMembers.push(
+            `__s_${member.name} = ${linked}${t}(() => ${code});`,
+            `get ${member.name}() { return this.__s_${member.name}.value; }`,
+            `set ${member.name}(value${vt}) { this.__s_${member.name}.value = value; }`,
+          );
+          break;
+        }
         if (gts) {
           const tracked = this.m.use('@glimmer/tracking', 'tracked');
           this.classMembers.push(`@${tracked} ${member.name}${this.typeSuffix(member.type)} = ${code};`);
@@ -564,6 +598,17 @@ class ComponentGen {
       case 'effect':
         this.emitEffect(member);
         break;
+      case 'service': {
+        if (gts) {
+          const service = this.m.use('@ember/service', 'service');
+          const reg = member.registryName === member.name ? '' : `(${JSON.stringify(member.registryName)})`;
+          this.classMembers.push(`@${service}${reg} declare ${member.name}${member.type ? `: ${member.type}` : ': any'};`);
+        } else {
+          const serviceFor = this.m.rt('serviceFor');
+          this.classMembers.push(`get ${member.name}() {\n  return ${serviceFor}(this, ${JSON.stringify(member.registryName)});\n}`);
+        }
+        break;
+      }
       case 'machine': {
         // One actor per component instance, started now and stopped when the
         // component is destroyed. A config object literal is turned into a
@@ -599,7 +644,7 @@ class ComponentGen {
     }
     const upstream = this.upstreamStates(name).map((u) => `this.__${u}_s`);
     const when = this.m.rt('when');
-    const stateFn = this.m.rt('state');
+    const stateFn = this.m.rt(kind === 'request' ? 'requestState' : 'promiseState');
     const valueFn = this.m.rt('value');
     const stateType = this.m.useType(RUNTIME_MODULE, 'AsyncState');
 
@@ -618,7 +663,7 @@ class ComponentGen {
     }
     const settle = this.m.rt('settle');
     this.classMembers.push(
-      `get __${name}_s(): ${stateType} {\n  return ${settle}(this, ${JSON.stringify(name)}, ${version}, ${stateFn}(this.__${name}_q, '${kind}'));\n}`,
+      `get __${name}_s(): ${stateType} {\n  return ${settle}(this, ${JSON.stringify(name)}, ${version}, ${stateFn}(this.__${name}_q));\n}`,
     );
     const t = this.typeSuffix(member.type);
     const guessed = this.m.rt('guessed');
@@ -643,8 +688,21 @@ class ComponentGen {
     // (a click can come before the data has arrived).
     const roots = new Set<string>();
     for (const r of w.reads) for (const root of this.pendingRoots(r.name)) roots.add(root);
-    const waitFor = roots.size ? `, () => [${[...roots].map((r) => `this.__${r}_q`).join(', ')}]` : '';
-    this.classMembers.push(`${member.name} = ${action}(this, ${JSON.stringify(member.name)}, async (${params}) => ${w.code}${waitFor});`);
+    const waitFor = roots.size ? `() => [${[...roots].map((r) => `this.__${r}_q`).join(', ')}]` : 'undefined';
+    const info = this.info.get(member.name)!;
+    // `catch (e) { … }` handles the failure: guesses are still undone and
+    // `failure(action)` still reports it, but it is not rethrown or logged.
+    const param = member.catchParam ? (this.gts ? `${member.catchParam}: any` : member.catchParam) : '';
+    const onError = info.catchWalk ? `, async (${param}) => ${info.catchWalk.code}` : '';
+    const policy = member.policy ? `, ${JSON.stringify(member.policy)}` : '';
+    const extra = policy
+      ? `, ${waitFor}, ${onError ? onError.slice(2) : 'undefined'}${policy}`
+      : onError
+        ? `, ${waitFor}${onError}`
+        : waitFor === 'undefined'
+          ? ''
+          : `, ${waitFor}`;
+    this.classMembers.push(`${member.name} = ${action}(this, ${JSON.stringify(member.name)}, async (${params}) => ${w.code}${extra});`);
   }
 
   emitEffect(member: EffectMember) {
@@ -676,8 +734,8 @@ class ComponentGen {
         // Glimmer treats whitespace like HTML, so the source's layout is kept.
         return { tpl: escapeText(node.text), pending: new Map(), errors: new Map() };
       case 'yield':
-        this.usesChildren = true;
-        return { tpl: '{{yield}}', pending: new Map(), errors: new Map() };
+        this.blocks.add(node.to ?? 'default');
+        return { tpl: node.to ? `{{yield to=${JSON.stringify(node.to)}}}` : '{{yield}}', pending: new Map(), errors: new Map() };
       case 'outlet':
         return { tpl: '{{outlet}}', pending: new Map(), errors: new Map() };
       case 'expr': {
@@ -804,6 +862,10 @@ class ComponentGen {
       else out.tpl = `<style>${this.scopeClass ? scopeCss(css, this.scopeClass) : css}</style>`;
       return out;
     }
+    if (node.tag.startsWith(':')) return this.renderNamedBlock(node, ctx);
+    if (node.blockParams.length && !isComponent) {
+      this.report('BLOCK_PARAMS', 'only components and named blocks take `as |…|` block parameters', node.span.start, node.span.start + node.tag.length + 1);
+    }
     // Runtime target with scoped styles: every element of this component gets the scope class.
     const scope = !isComponent && node.tag !== 'script' ? this.scopeClass : null;
     let scoped = false;
@@ -867,17 +929,24 @@ class ComponentGen {
       parts.push(v ? `${attr.name}=${v}` : attr.name);
     }
     for (const mod of node.modifiers) {
-      if (isComponent) {
-        this.report('MODIFIER_ON_COMPONENT', 'pass a callback argument instead, e.g. `@onClick={…}`; modifiers go on HTML elements', mod.span.start, mod.span.end);
+      // On a component, modifiers apply to the element it spreads `...attributes` onto.
+      const on = this.m.use('@ember/modifier', 'on');
+      this.templateScope.add(on);
+      // `{on "submit" save}` with an action: the action gets the form's
+      // FormData, and the browser's own submit is prevented.
+      const name = mod.handler.text.trim();
+      if (mod.event === 'submit' && /^[A-Za-z_$][\w$]*$/.test(name) && this.resolve(name)?.kind === 'action') {
+        const id = `__e${++this.counter}`;
+        this.helpers.push(`${id} = ${this.m.rt('submit')}(this.${name});`);
+        parts.push(`{{${on} "submit" this.${id}}}`);
         continue;
       }
       const v = this.value(mod.handler, ctx);
       merge(out, { tpl: '', pending: v.pending, errors: v.errors });
-      const on = this.m.use('@ember/modifier', 'on');
-      this.templateScope.add(on);
       parts.push(`{{${on} ${JSON.stringify(mod.event)} ${v.sub}}}`);
     }
     if (scope && !scoped) parts.push(`class="${scope}"`);
+    if (isComponent && node.blockParams.length) parts.push(`as |${node.blockParams.join(' ')}|`);
     const open = `<${node.tag}${parts.length ? ' ' + parts.join(' ') : ''}`;
     const lower = node.tag.toLowerCase();
     const isVoid = !isComponent && VOID.has(lower);
@@ -889,10 +958,30 @@ class ComponentGen {
       out.tpl = `${open}>${node.children.map((c) => (c.kind === 'text' ? c.text : '')).join('')}</${node.tag}>`;
       return out;
     }
-    const children = this.renderNodes(node.children, ctx);
+    const children = this.withLocals(node.blockParams, ctx, (c) => this.renderNodes(node.children, c));
     merge(out, { ...children, tpl: '' });
     out.tpl = `${open}>${children.tpl}</${node.tag}>`;
     return out;
+  }
+
+  /** Renders with block locals in scope. */
+  withLocals<T>(locals: string[], ctx: ViewCtx, fn: (ctx: ViewCtx) => T): T {
+    this.localsStack.push(...locals);
+    try {
+      return fn({ locals: [...ctx.locals, ...locals] });
+    } finally {
+      this.localsStack.length -= locals.length;
+    }
+  }
+
+  /** `<:name as |x|>…</:name>`: a named block passed to the enclosing component. */
+  renderNamedBlock(node: ElementNode, ctx: ViewCtx): RenderOut {
+    if (node.attrs.length || node.modifiers.length) {
+      this.report('NAMED_BLOCK', `named blocks take no attributes`, node.span.start, node.span.start + node.tag.length + 1);
+    }
+    const params = node.blockParams.length ? ` as |${node.blockParams.join(' ')}|` : '';
+    const children = this.withLocals(node.blockParams, ctx, (c) => this.renderNodes(node.children, c));
+    return { ...children, tpl: `<${node.tag}${params}>${children.tpl}</${node.tag}>` };
   }
 
   /**
@@ -920,6 +1009,10 @@ class ComponentGen {
 
     if (use === 'cond') {
       const p = this.asPath(ast);
+      // A plain name whose declared type can't be an array has the same
+      // truthiness in Glimmer as in JavaScript, so use it directly: that keeps
+      // TypeScript's narrowing (`{#if @church}` makes `@church` non-null).
+      if (p && this.declaredNonArray(ast)) return res(p, p);
       if (p) {
         const truthy = this.m.use(RUNTIME_MODULE, 'truthy');
         this.templateScope.add(truthy);
@@ -943,6 +1036,18 @@ class ComponentGen {
     return res(`this.${id}`, `this.${id}`);
   }
 
+  /** True if `ast` is a bare name declared with a type that can't be an array. */
+  declaredNonArray(ast: any): boolean {
+    if (ast?.type !== 'Identifier') return false;
+    let type: string | null | undefined;
+    if (ast.name.startsWith('\u00aa')) type = this.c.args.find((a) => a.name === ast.name.slice(1))?.type;
+    else {
+      const m = this.info.get(ast.name)?.member;
+      if (m && (m.kind === 'source' || m.kind === 'equation' || m.kind === 'await')) type = m.type;
+    }
+    return !!type && !/\[\]|Array|any|unknown|object|Iterable|\bT\b/.test(type);
+  }
+
   /** If `ast` is a plain property path, returns it in template syntax. */
   asPath(ast: any): string | null {
     const segs: string[] = [];
@@ -964,6 +1069,7 @@ class ComponentGen {
       case 'await':
       case 'action':
       case 'machine':
+      case 'service':
         return ['this', n.name, ...segs].join('.');
       case 'local':
         return [n.name, ...segs].join('.');
@@ -982,7 +1088,7 @@ class ComponentGen {
     const Component = this.m.use('@glimmer/component', 'default', 'Component');
     const sigName = `${c.name}Signature`;
     const lines: string[] = [];
-    const blocks = this.usesChildren ? '\n  Blocks: { default: [] };' : '';
+    const blocks = this.blocks.size ? `\n  Blocks: { ${[...this.blocks].map((b) => `${/^[A-Za-z_$][\w$]*$/.test(b) ? b : JSON.stringify(b)}: []`).join('; ')} };` : '';
     const element = this.elementType ? `\n  Element: HTMLElementTagNameMap[${JSON.stringify(this.elementType)}];` : '';
     const args = c.args.length
       ? `{ ${c.args.map((a) => `${a.name}${a.optional ? '?' : ''}: ${a.type ?? 'unknown'}`).join('; ')} }`

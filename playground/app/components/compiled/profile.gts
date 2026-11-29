@@ -1,6 +1,7 @@
 // Compiled from ../../../../examples/profile.gx by EmberScript. Do not edit.
 import { tracked, cached } from '@glimmer/tracking';
-import { request as __request, when as __when, state as __state, value as __value, settle as __settle, guessed as __guessed, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
+import { request as __request, requestState as __requestState } from '@emberscript/runtime/warp-drive';
+import { when as __when, value as __value, settle as __settle, guessed as __guessed, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
 import { service } from '@ember/service';
@@ -29,7 +30,7 @@ export default class Profile extends Component<ProfileSignature> {
   }
 
   get __user_s(): AsyncState {
-    return __settle(this, "user", this.__user_v, __state(this.__user_q, 'request'));
+    return __settle(this, "user", this.__user_v, __requestState(this.__user_q));
   }
 
   get user(): User {
@@ -47,7 +48,7 @@ export default class Profile extends Component<ProfileSignature> {
   }
 
   get __posts_s(): AsyncState {
-    return __settle(this, "posts", this.__posts_v, __state(this.__posts_q, 'request'));
+    return __settle(this, "posts", this.__posts_v, __requestState(this.__posts_q));
   }
 
   get posts(): Post[] {

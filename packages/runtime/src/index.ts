@@ -10,9 +10,6 @@ import { getOwner } from '@ember/owner';
 import { registerDestructor } from '@ember/destroyable';
 import { trackedMap, trackedObject } from '@ember/reactive/collections';
 import { createCache, getValue } from '@glimmer/tracking/primitives/cache';
-import { getPromiseState, getRequestState } from '@warp-drive/core/reactive';
-import { recordIdentifierFor } from '@warp-drive/core';
-import { createRecord, deleteRecord, updateRecord } from '@warp-drive/utilities/json-api';
 
 /** The state of an `await` equation, shaped like WarpDrive's request and promise states. */
 export interface AsyncState {
@@ -23,18 +20,13 @@ export interface AsyncState {
   readonly reason: unknown;
 }
 
-type AnyStore = {
-  request(req: unknown): Promise<unknown> & object;
-  createRecord?(type: string, attrs: Record<string, unknown>): unknown;
-};
-
 const PENDING: AsyncState = Object.freeze({ isPending: true, isSuccess: false, isError: false, value: null, reason: null });
 
-interface Blocked {
+export interface Blocked {
   __blocked: AsyncState;
 }
 
-function isBlocked(q: unknown): q is Blocked {
+export function isBlocked(q: unknown): q is Blocked {
   return !!q && typeof q === 'object' && '__blocked' in q;
 }
 
@@ -57,25 +49,8 @@ export function cached<T>(owner: object, key: string, fn: () => T): T {
   return getValue(cache) as T;
 }
 
-/** Looks up the `store` service from a component's owner. */
-export function storeFor(component: object): AnyStore {
-  const owner = getOwner(component);
-  const store = owner?.lookup('service:store') as AnyStore | undefined;
-  if (!store) throw new Error('EmberScript: no `store` service is registered. Register a WarpDrive store as `service:store`.');
-  return store;
-}
-
 // ---------------------------------------------------------------------------
 // await equations
-
-/**
- * Issues a request through the store. A nonzero `version` (bumped by
- * `refresh(x)`) forces a reload instead of a cache hit.
- */
-export function request(store: AnyStore, version: number, req: Record<string, any>): unknown {
-  if (!version) return store.request(req);
-  return store.request({ ...req, cacheOptions: { ...(req.cacheOptions ?? {}), reload: true } });
-}
 
 /**
  * Waits for upstream async states before starting `make`. If one of them is
@@ -88,11 +63,25 @@ export function when(upstream: AsyncState[], make: () => unknown): unknown {
   return make();
 }
 
-/** The reactive state of a request future or a promise. */
-export function state(q: unknown, kind: 'request' | 'promise'): AsyncState {
-  if (isBlocked(q)) return q.__blocked;
-  if (kind === 'request') return getRequestState(q as any) as unknown as AsyncState;
-  return getPromiseState(q as Promise<unknown>) as unknown as AsyncState;
+const promiseStates = new WeakMap<object, AsyncState>();
+
+/** The reactive state of a promise: pending until it settles. */
+export function promiseState(p: unknown): AsyncState {
+  if (isBlocked(p)) return p.__blocked;
+  if (!p || typeof (p as Promise<unknown>).then !== 'function') {
+    return { isPending: false, isSuccess: true, isError: false, value: p, reason: null };
+  }
+  let s = promiseStates.get(p as object);
+  if (!s) {
+    const st = trackedObject({ isPending: true, isSuccess: false, isError: false, value: null as unknown, reason: null as unknown });
+    promiseStates.set(p as object, st);
+    (p as Promise<unknown>).then(
+      (value) => Object.assign(st, { isPending: false, isSuccess: true, value }),
+      (reason) => Object.assign(st, { isPending: false, isError: true, reason }),
+    );
+    s = st;
+  }
+  return s;
 }
 
 const settled = new WeakMap<object, Map<string, { version: number; state: AsyncState }>>();
@@ -190,46 +179,6 @@ export function effect(owner: object, key: string, deps: unknown[], run: () => u
 }
 
 // ---------------------------------------------------------------------------
-// Mutations
-
-function resourceBody(record: unknown, attributes: Record<string, unknown>) {
-  const key = recordIdentifierFor(record) as { type: string; id: string | null };
-  return JSON.stringify({ data: { type: key.type, ...(key.id ? { id: key.id } : {}), attributes } });
-}
-
-/**
- * Saves `changes` to a record by sending them in an update request. The
- * record changes when the server's response lands in the cache, which
- * notifies everything that reads it.
- *
- * (Editing a `checkout()` copy first would make the response look like "no
- * change" to the JSON:API cache, and readers of the immutable record would
- * not be notified.)
- */
-export async function save<T extends object>(store: AnyStore, record: T, changes: Partial<T>): Promise<T> {
-  const req = updateRecord(record, { patch: true }) as Record<string, any>;
-  req.body = resourceBody(record, changes as Record<string, unknown>);
-  await store.request(req);
-  return record;
-}
-
-/** Creates a record of `type` with `attributes` and saves it. Resolves to the saved record. */
-export async function create(store: AnyStore, type: string, attributes: Record<string, unknown>): Promise<unknown> {
-  if (!store.createRecord) throw new Error('EmberScript: `create` needs a store with `createRecord`');
-  const record = store.createRecord(type, attributes);
-  const req = createRecord(record) as Record<string, any>;
-  req.body = resourceBody(record, attributes);
-  const result = (await store.request(req)) as { content?: { data?: unknown } };
-  return result?.content?.data ?? record;
-}
-
-/** Deletes a record on the server and removes it from the cache. */
-export async function destroy(store: AnyStore, record: object): Promise<void> {
-  const req = deleteRecord(record) as Record<string, any>;
-  await store.request(req);
-}
-
-// ---------------------------------------------------------------------------
 // Actions and optimistic updates (`guess`)
 
 interface Guess {
@@ -250,10 +199,6 @@ export function guessed<T>(owner: object, key: string, real: () => T): T {
   return g ? (g.value as T) : real();
 }
 
-interface RecordCache {
-  cache: { patch(op: unknown): void };
-}
-
 /**
  * The guesses made by one run of an action. When the action succeeds, guesses
  * on sources stay, guesses on records give way to the server's response, and
@@ -264,6 +209,42 @@ interface RecordCache {
 export class Transaction {
   #undo: (() => void)[] = [];
   #settle: (() => Promise<void>)[] = [];
+  #controller = new AbortController();
+  #onCancel: (() => void)[] = [];
+  #cancelled: Promise<never>;
+  #rejectCancelled!: (e: unknown) => void;
+
+  constructor() {
+    this.#cancelled = new Promise<never>((_, reject) => (this.#rejectCancelled = reject));
+    this.#cancelled.catch(() => {});
+  }
+
+  /** Aborted when this run is cancelled; pass it to `fetch` and friends. */
+  get signal(): AbortSignal {
+    return this.#controller.signal;
+  }
+
+  get isCancelled(): boolean {
+    return this.#controller.signal.aborted;
+  }
+
+  /** Cancels the run: it stops at its next `await`, and in-flight requests it awaits are aborted. */
+  cancel(): void {
+    if (this.isCancelled) return;
+    this.#controller.abort(new Cancelled());
+    for (const fn of this.#onCancel) fn();
+    this.#rejectCancelled(new Cancelled());
+  }
+
+  /** An `await` in an action: resolves with `value`, or throws if the run is cancelled first. */
+  async step<T>(value: T): Promise<Awaited<T>> {
+    if (this.isCancelled) throw new Cancelled();
+    const abort = (value as { abort?: () => void } | null)?.abort;
+    if (typeof abort === 'function') this.#onCancel.push(() => abort.call(value));
+    const result = await Promise.race([value, this.#cancelled]);
+    if (this.isCancelled) throw new Cancelled();
+    return result as Awaited<T>;
+  }
 
   /** `guess count := value` */
   source<O extends object, K extends keyof O & string>(owner: O, key: K, value: O[K]): O[K] {
@@ -296,19 +277,9 @@ export class Transaction {
     return value;
   }
 
-  /** `guess record.field := value`: patches the record in the store's cache. */
-  field<T>(store: RecordCache, record: object, field: string, value: T): T {
-    let key: unknown;
-    try {
-      key = recordIdentifierFor(record);
-    } catch {
-      key = null;
-    }
-    if (!key) throw new Error(`EmberScript: \`guess …${field} := …\` needs a record from the store, but got ${String(record)}`);
-    const previous = (record as Record<string, unknown>)[field];
-    store.cache.patch({ op: 'update', record: key, field, value });
-    this.#undo.push(() => store.cache.patch({ op: 'update', record: key, field, value: previous }));
-    return value;
+  /** Registers an undo step (used by integrations such as `guessField`). */
+  onRollback(undo: () => void): void {
+    this.#undo.push(undo);
   }
 
   async commit(): Promise<void> {
@@ -320,6 +291,22 @@ export class Transaction {
     this.#undo = [];
     this.#settle = [];
   }
+}
+
+/** How overlapping runs of an action are handled. */
+export type Policy = 'drop' | 'restartable' | 'enqueue' | 'keepLatest';
+
+/** Thrown inside a cancelled action run; not treated as a failure. */
+export class Cancelled extends Error {
+  constructor() {
+    super('The action was cancelled');
+    this.name = 'Cancelled';
+  }
+}
+
+/** `sleep(ms)`: waits; in an action, a restart or destroy cancels the wait. */
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 interface ActionState {
@@ -348,27 +335,84 @@ export function action<A extends unknown[], R>(
   name: string,
   fn: (t: Transaction, ...args: A) => Promise<R>,
   waitFor?: () => unknown[],
-): (...args: A) => Promise<R> {
+  onError?: (error: unknown) => unknown,
+  policy?: Policy,
+): (...args: A) => Promise<R | undefined> {
+  const running = new Set<Transaction>();
+  registerDestructor(owner, () => {
+    for (const t of running) t.cancel();
+  });
   const run = async (...args: A): Promise<R> => {
     const state = actionState(owner, name);
     const t = new Transaction();
+    running.add(t);
     state.pending++;
     state.error = null;
     try {
-      if (waitFor) await ready(waitFor);
+      if (waitFor) await t.step(ready(waitFor));
       const result = await fn(t, ...args);
+      if (t.isCancelled) throw new Cancelled();
       await t.commit();
       return result;
     } catch (e) {
       t.rollback();
+      // A cancelled run (restarted, or its component destroyed) isn't a failure.
+      if (e instanceof Cancelled) return undefined as R;
       state.error = normalizeError(e);
+      if (onError) {
+        await onError(e);
+        return undefined as R;
+      }
       throw e;
     } finally {
       state.pending--;
+      running.delete(t);
+    }
+  };
+  let queue: Promise<unknown> = Promise.resolve();
+  let lastRun: Promise<unknown> = Promise.resolve();
+  const track = (p: Promise<R | undefined>) => {
+    lastRun = p.catch(() => {});
+    return p;
+  };
+  let latest: { args: A; promise: Promise<R | undefined>; resolve: (v: R | undefined) => void } | null = null;
+  const start = (...args: A): Promise<R | undefined> => {
+    switch (policy) {
+      case 'drop':
+        // Ignore calls while a run is in progress (e.g. a double-clicked submit).
+        return running.size ? Promise.resolve(undefined) : run(...args);
+      case 'restartable':
+        // Cancel the run in progress and start over (e.g. search as you type).
+        for (const t of running) t.cancel();
+        return run(...args);
+      case 'enqueue': {
+        // Run one at a time, in order.
+        const p = queue.then(() => run(...args));
+        queue = p.catch(() => {});
+        return p;
+      }
+      case 'keepLatest': {
+        // Finish the current run, then run once more with the latest arguments.
+        if (!running.size) return track(run(...args));
+        if (latest) {
+          latest.args = args;
+          return latest.promise;
+        }
+        let resolve!: (v: R | undefined) => void;
+        const promise = new Promise<R | undefined>((r) => (resolve = r));
+        const next = (latest = { args, promise, resolve });
+        void lastRun.then(() => {
+          latest = null;
+          track(run(...next.args)).then(next.resolve, () => next.resolve(undefined));
+        });
+        return promise;
+      }
+      default:
+        return track(run(...args));
     }
   };
   return (...args: A) => {
-    const promise = run(...args);
+    const promise = start(...args);
     // Event handlers call actions without awaiting them. Report the failure
     // here instead of as an unhandled rejection; `await`ing callers still get it.
     promise.catch((e) => console.error(`EmberScript: action \`${name}\` failed`, e));
@@ -428,4 +472,81 @@ export function isActive(router: Router, ...args: unknown[]): boolean {
 /** `navigate('posts.show', id)`: transitions to a route. */
 export async function navigate(router: Router, ...args: unknown[]): Promise<void> {
   await router.transitionTo(...args);
+}
+
+// ---------------------------------------------------------------------------
+// Services, linked sources, debouncing and forms
+
+/** Looks up a service by its registry name from a component's owner. */
+export function serviceFor(component: object, name: string): unknown {
+  const service = getOwner(component)?.lookup(`service:${name}`);
+  if (!service) throw new Error(`EmberScript: no service named \`${name}\` is registered.`);
+  return service;
+}
+
+/**
+ * A linked source (`source x = expr`): reads `expr` until it is written, and
+ * a written value holds until `expr` changes.
+ */
+export function linked<T>(compute: () => T): { value: T } {
+  const base = createCache(compute);
+  const local = trackedObject({ written: false, value: undefined as T, base: undefined as T });
+  return {
+    get value(): T {
+      const current = getValue(base) as T;
+      return local.written && Object.is(local.base, current) ? local.value : current;
+    },
+    set value(v: T) {
+      local.base = getValue(base) as T;
+      local.value = v;
+      local.written = true;
+    },
+  };
+}
+
+interface DebounceState {
+  input: unknown;
+  output: { value: unknown };
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+const debounces = new WeakMap<object, Map<string, DebounceState>>();
+
+/**
+ * `debounced(value, ms)`: `value`, but only once it has stopped changing for
+ * `ms` milliseconds. The first value is used straight away.
+ */
+export function debounced<T>(owner: object, key: string, value: T, ms: number): T {
+  let map = debounces.get(owner);
+  if (!map) {
+    debounces.set(owner, (map = new Map()));
+    const states = map;
+    registerDestructor(owner, () => {
+      for (const s of states.values()) clearTimeout(s.timer);
+    });
+  }
+  let state = map.get(key);
+  if (!state) {
+    state = { input: value, output: trackedObject({ value: value as unknown }), timer: undefined };
+    map.set(key, state);
+  } else if (!Object.is(state.input, value)) {
+    state.input = value;
+    clearTimeout(state.timer);
+    const s = state;
+    s.timer = setTimeout(() => {
+      s.output.value = s.input;
+    }, ms);
+  }
+  return state.output.value as T;
+}
+
+/**
+ * Wraps an action for `{on "submit" action}`: prevents the browser's submit
+ * and calls the action with the form's data.
+ */
+export function submit(fn: (data: FormData, event: SubmitEvent) => unknown): (event: SubmitEvent) => void {
+  return (event: SubmitEvent) => {
+    event.preventDefault();
+    void fn(new FormData(event.currentTarget as HTMLFormElement), event);
+  };
 }

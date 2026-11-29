@@ -1,5 +1,6 @@
 // Compiled from ../../../../examples/routing/demo/post.gx by EmberScript. Do not edit.
-import { navigate as __navigate, request as __request, when as __when, state as __state, value as __value, settle as __settle, guessed as __guessed, action as __action, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
+import { navigate as __navigate, when as __when, value as __value, settle as __settle, guessed as __guessed, action as __action, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
+import { request as __request, requestState as __requestState } from '@emberscript/runtime/warp-drive';
 import { tracked, cached } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
@@ -32,7 +33,7 @@ export default class PostPage extends Component<PostPageSignature> {
   }
 
   get __post_s(): AsyncState {
-    return __settle(this, "post", this.__post_v, __state(this.__post_q, 'request'));
+    return __settle(this, "post", this.__post_v, __requestState(this.__post_q));
   }
 
   get post(): Post {
@@ -50,7 +51,7 @@ export default class PostPage extends Component<PostPageSignature> {
   }
 
   get __author_s(): AsyncState {
-    return __settle(this, "author", this.__author_v, __state(this.__author_q, 'request'));
+    return __settle(this, "author", this.__author_v, __requestState(this.__author_q));
   }
 
   get author(): User {
@@ -68,7 +69,7 @@ export default class PostPage extends Component<PostPageSignature> {
   }
 
   get __posts_s(): AsyncState {
-    return __settle(this, "posts", this.__posts_v, __state(this.__posts_q, 'request'));
+    return __settle(this, "posts", this.__posts_v, __requestState(this.__posts_q));
   }
 
   get posts(): Post[] {
@@ -88,7 +89,7 @@ export default class PostPage extends Component<PostPageSignature> {
   }
 
   readNext = __action(this, "readNext", async (__t: Transaction) => {
-      await __navigate(this.router, 'demo.post', this.next.id)
+      await __t.step(__navigate(this.router, 'demo.post', this.next.id))
     }, () => [this.__posts_q, this.__post_q]);
 
   get __e1() {

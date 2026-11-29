@@ -8,6 +8,7 @@ export type BindingKind =
   | 'await'
   | 'action'
   | 'machine' // an XState actor run by the component
+  | 'service' // an injected Ember service
   | 'arg' // a component argument, `@name` (resolved by its `@`-prefixed name)
   | 'local' // a markup block local (`for` item/index, `errored` param)
   | 'module' // a pure module-level value: pure import, fn, const, component
@@ -24,7 +25,7 @@ export interface Binding {
 /** Stands in for `@` in argument names while Babel parses the code. */
 const ARG = '\u00aa';
 
-export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate']);
+export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate', 'debounced', 'signal', 'sleep']);
 
 /** Router built-ins: reactive reads, and `navigate` (a transition, so I/O). */
 const ROUTER_BUILTINS = new Set(['urlFor', 'isActive', 'navigate']);
@@ -264,6 +265,8 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       case 'machine':
         result.reads.push({ name, deferred: fnDepth > 0, start: abs(node), end: absEnd(node) });
         return `this.${name}`;
+      case 'service':
+        return `this.${name}`;
       case 'arg':
         result.reads.push({ name: '@' + name.slice(1), deferred: fnDepth > 0, start: abs(node), end: absEnd(node) });
         return `this.args.${name.slice(1)}`;
@@ -278,6 +281,12 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
         report('TYPE_AS_VALUE', `\`${name}\` is a type-only import and has no value`, node);
         return null;
       case 'builtin':
+        if (name === 'signal') {
+          // The running action's AbortSignal (aborted when the run is cancelled).
+          if (opts.guess) return '__t.signal';
+          report('SIGNAL_OUTSIDE_ACTION', '`signal` is the running action\'s AbortSignal, so it is only available inside an action', node);
+          return null;
+        }
         report('BUILTIN_NOT_CALLED', `\`${name}\` is built in and can only be called, e.g. \`${name}(…)\``, node);
         return null;
       case 'global':
@@ -395,6 +404,8 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
           `\`${root.name}\` is loaded data: only sources are written. Change records with \`save(${root.name}, { … })\``,
           target,
         );
+      } else if (b.kind === 'service') {
+        report('WRITE_TO_NON_SOURCE', `\`${root.name}\` is a service: call its methods instead`, target);
       } else if (b.kind === 'machine') {
         report('WRITE_TO_NON_SOURCE', `\`${root.name}\` is a machine: change it by sending an event, \`${root.name}.send('…')\``, target);
       } else if (b.kind === 'arg') {
@@ -424,6 +435,23 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       const b = resolve(callee.name);
       if (b?.kind === 'builtin') {
         const name = callee.name;
+        if (name === 'sleep') {
+          ioCheck(node, '`sleep(…)`', fnDepth, false);
+          result.runtime.add('sleep');
+          edits.push({ start: rel(callee), end: callee.end - P, text: '__sleep' });
+          for (const a of node.arguments) visit(a, scope, fnDepth);
+          return;
+        }
+        if (name === 'debounced') {
+          // debounced(value, ms): `value`, updated at most every `ms` once it stops changing.
+          if (node.arguments.length !== 2) report('DEBOUNCED_ARGS', '`debounced(value, ms)` takes a value and a delay in milliseconds', node);
+          result.runtime.add('debounced');
+          edits.push({ start: rel(callee), end: callee.end - P, text: '__debounced' });
+          const open = text.indexOf('(', callee.end - P);
+          edits.push({ start: open + 1, end: open + 1, text: `this, ${JSON.stringify(`debounced@${abs(node)}`)}, ` });
+          for (const a of node.arguments) visit(a, scope, fnDepth);
+          return;
+        }
         if (ROUTER_BUILTINS.has(name)) {
           if (name === 'navigate') ioCheck(node, '`navigate(…)` (a route transition)', fnDepth, false);
           result.usesRouter = true;
@@ -473,6 +501,13 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       if (b?.kind === 'module-io') ioCheck(node, `\`${callee.name}(…)\` (an import not marked \`pure\`)`, fnDepth, allowIo);
       else if (b?.kind === 'action') ioCheck(node, `calling the action \`${callee.name}\``, fnDepth, allowIo);
       else if (!b && IO_GLOBALS.has(callee.name)) ioCheck(node, `\`${callee.name}(…)\``, fnDepth, allowIo);
+    }
+    // Calling a service method is I/O (except as the awaited call of an `await` equation).
+    if (callee.type === 'MemberExpression' || callee.type === 'OptionalMemberExpression') {
+      const root = targetRoot(callee);
+      if (root && !lookupLocal(root.name, scope) && resolve(root.name)?.kind === 'service') {
+        ioCheck(node, `calling \`${text.slice(callee.start - P, callee.end - P).replace(/\s+/g, '')}(…)\` on a service`, fnDepth, allowIo);
+      }
     }
     // `machine.send(…)` changes the machine's state: imperative only.
     if (
@@ -538,7 +573,8 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
         return;
       }
       result.usesStore = true;
-      edits.push({ start: rel(left), end: rel(left), text: '__t.field(this.store, ' });
+      edits.push({ start: rel(left), end: rel(left), text: '__guessField(__t, this.store, ' });
+      result.runtime.add('guessField');
       edits.push({ start: left.object.end - P, end: between.end, text: `, ${JSON.stringify(left.property.name)}, ` });
       edits.push({ start: a.right.end - P, end: a.right.end - P, text: ')' });
       visit(left.object, scope, fnDepth);
@@ -657,6 +693,11 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
           );
         }
         if (fnDepth === 0) result.hasAwait = true;
+        // In an action, every top-level await is a cancellation point.
+        if (opts.guess && fnDepth === 0) {
+          edits.push({ start: rel(node.argument), end: rel(node.argument), text: '__t.step(' });
+          edits.push({ start: node.argument.end - P, end: node.argument.end - P, text: ')' });
+        }
         visit(node.argument, scope, fnDepth);
         return;
       case 'CallExpression':
