@@ -228,7 +228,7 @@ class ModuleGen {
           });
           const rt = item.returnType ? `: ${item.returnType}` : '';
           const fnBody = isBlock ? r.code : `{\n  return ${r.code};\n}`;
-          body.push(`${item.exported && this.target === 'gts' ? 'export ' : ''}function ${item.name}(${item.params.text})${rt} ${fnBody}`);
+          body.push(`${item.exported && this.target === 'gts' ? 'export ' : ''}function ${item.name}${item.typeParams && this.target === 'gts' ? `<${item.typeParams}>` : ''}(${item.params.text})${rt} ${fnBody}`);
           if (item.exported) exports.push(item.name);
           break;
         }

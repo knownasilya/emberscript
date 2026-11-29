@@ -12,6 +12,23 @@ import { trackedMap, trackedObject } from '@ember/reactive/collections';
 import { capabilities, setModifierManager } from '@ember/modifier';
 import type { ModifierLike } from '@glint/template';
 import { createCache, getValue } from '@glimmer/tracking/primitives/cache';
+import { buildWaiter } from '@ember/test-waiters';
+
+// ---------------------------------------------------------------------------
+// Test waiters: `await settled()` (and every test helper) waits for actions,
+// loaded values, debounced values and effects. In production builds these
+// are no-ops.
+
+const waiter = buildWaiter('@emberscript/runtime:async');
+
+/** Keeps `settled()` waiting until `p` settles. Returns nothing: `p` is used as it is. */
+export function hold(p: PromiseLike<unknown>, label?: string): void {
+  const token = waiter.beginAsync(undefined, label);
+  Promise.resolve(p).then(
+    () => waiter.endAsync(token),
+    () => waiter.endAsync(token),
+  );
+}
 
 /** The state of an `await` equation, shaped like WarpDrive's request and promise states. */
 export interface AsyncState {
@@ -77,6 +94,7 @@ export function promiseState(p: unknown): AsyncState {
   if (!s) {
     const st = trackedObject({ isPending: true, isSuccess: false, isError: false, value: null as unknown, reason: null as unknown });
     promiseStates.set(p as object, st);
+    hold(p as Promise<unknown>, 'await');
     (p as Promise<unknown>).then(
       (value) => Object.assign(st, { isPending: false, isSuccess: true, value }),
       (reason) => Object.assign(st, { isPending: false, isError: true, reason }),
@@ -167,13 +185,19 @@ export function effect(owner: object, key: string, deps: unknown[], run: () => u
   if (!prev || prev.deps.length !== deps.length || prev.deps.some((d, i) => !Object.is(d, deps[i]))) {
     const record: EffectRecord = { deps, cleanup: null };
     map.set(key, record);
+    let done!: () => void;
+    hold(new Promise<void>((r) => (done = r)), 'effect');
     queueMicrotask(async () => {
-      prev?.cleanup?.();
-      if ((owner as { isDestroying?: boolean }).isDestroying) return;
-      const result = await run();
-      if (typeof result === 'function') {
-        if (map!.get(key) === record && !(owner as { isDestroying?: boolean }).isDestroying) record.cleanup = result as () => void;
-        else (result as () => void)();
+      try {
+        prev?.cleanup?.();
+        if ((owner as { isDestroying?: boolean }).isDestroying) return;
+        const result = await run();
+        if (typeof result === 'function') {
+          if (map!.get(key) === record && !(owner as { isDestroying?: boolean }).isDestroying) record.cleanup = result as () => void;
+          else (result as () => void)();
+        }
+      } finally {
+        done();
       }
     });
   }
@@ -427,6 +451,7 @@ export function action<A extends unknown[], R>(
     // while Ember is rendering (from a modifier, say) can then write state
     // that the render has already read, which Ember otherwise rejects.
     const promise = Promise.resolve().then(() => start(...args));
+    hold(promise, `action ${name}`);
     // Event handlers call actions without awaiting them. Report the failure
     // here instead of as an unhandled rejection; `await`ing callers still get it.
     promise.catch((e) => console.error(`EmberScript: action \`${name}\` failed`, e));
@@ -522,6 +547,7 @@ interface DebounceState {
   input: unknown;
   output: { value: unknown };
   timer: ReturnType<typeof setTimeout> | undefined;
+  token?: unknown;
 }
 
 const debounces = new WeakMap<object, Map<string, DebounceState>>();
@@ -536,7 +562,11 @@ export function debounced<T>(owner: object, key: string, value: T, ms: number): 
     debounces.set(owner, (map = new Map()));
     const states = map;
     registerDestructor(owner, () => {
-      for (const s of states.values()) clearTimeout(s.timer);
+      for (const s of states.values()) {
+        clearTimeout(s.timer);
+        if (s.token !== undefined) waiter.endAsync(s.token);
+        s.token = undefined;
+      }
     });
   }
   let state = map.get(key);
@@ -547,8 +577,11 @@ export function debounced<T>(owner: object, key: string, value: T, ms: number): 
     state.input = value;
     clearTimeout(state.timer);
     const s = state;
+    s.token ??= waiter.beginAsync(undefined, 'debounced');
     s.timer = setTimeout(() => {
       s.output.value = s.input;
+      if (s.token !== undefined) waiter.endAsync(s.token);
+      s.token = undefined;
     }, ms);
   }
   return state.output.value as T;

@@ -9,7 +9,7 @@ import { getOwner } from '@ember/owner';
 import { getRequestState } from '@warp-drive/core/reactive';
 import { recordIdentifierFor } from '@warp-drive/core';
 import { createRecord, deleteRecord, updateRecord } from '@warp-drive/utilities/json-api';
-import { isBlocked, type AsyncState, type Transaction } from './index.js';
+import { hold, isBlocked, type AsyncState, type Transaction } from './index.js';
 
 type AnyStore = {
   request(req: unknown): Promise<unknown> & object;
@@ -30,8 +30,9 @@ export function storeFor(component: object): AnyStore {
  * `refresh(x)`) forces a reload instead of a cache hit.
  */
 export function request(store: AnyStore, version: number, req: Record<string, any>): unknown {
-  if (!version) return store.request(req);
-  return store.request({ ...req, cacheOptions: { ...(req.cacheOptions ?? {}), reload: true } });
+  const future = version ? store.request({ ...req, cacheOptions: { ...(req.cacheOptions ?? {}), reload: true } }) : store.request(req);
+  hold(future as PromiseLike<unknown>, 'request');
+  return future;
 }
 
 /** The reactive state of a store request. */

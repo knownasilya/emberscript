@@ -1,0 +1,30 @@
+// Used by waiting-test.gts: an action, a loaded value and a debounced
+// value, each of which takes a while.
+fn later<T>(value: T, ms: number): Promise<T> => new Promise((resolve) => setTimeout(() => resolve(value), ms))
+
+export default component Waiting() {
+  source status := 'idle'
+  source query := ''
+  shown = debounced(query, 80)
+  greeting = await later('hello', 60) catch => 'failed'
+
+  action go() {
+    status := 'working'
+    await sleep(50)
+    status := await later('done', 30)
+  } catch {
+    status := 'failed'
+  }
+
+  <template>
+    {#loading}
+      <p data-test-greeting>{greeting}</p>
+    {else}
+      <p data-test-greeting>loading</p>
+    {/loading}
+    <p data-test-status>{status}</p>
+    <p data-test-shown>{shown}</p>
+    <input {bind query} />
+    <button {on "click" () => go()}>Go</button>
+  </template>
+}

@@ -199,6 +199,12 @@ class Parser {
     const nameStart = i;
     const { name, end: nameEnd } = this.ident(i, 'a function name');
     i = skipTrivia(src, nameEnd);
+    let typeParams: string | null = null;
+    if (src[i] === '<') {
+      const close = this.typeParamsEnd(i);
+      typeParams = src.slice(i + 1, close).trim();
+      i = skipTrivia(src, close + 1);
+    }
     if (src[i] !== '(') this.fail('EXPECTED', 'expected `(` after the function name', i);
     const pEnd = skipBalanced(src, i);
     const params = { text: src.slice(i + 1, pEnd - 1), start: i + 1 };
@@ -216,7 +222,18 @@ class Parser {
     if (src[i] === '{') bodyEnd = skipBalanced(src, i);
     else bodyEnd = readStatementEnd(src, i, this.isTopStart);
     const body = trimSrc(src, i, bodyEnd);
-    return { kind: 'fn', exported, name, params, returnType, body, span: { start, end: bodyEnd }, nameSpan: { start: nameStart, end: nameEnd } };
+    return { kind: 'fn', exported, name, typeParams, params, returnType, body, span: { start, end: bodyEnd }, nameSpan: { start: nameStart, end: nameEnd } };
+  }
+
+  /** The index of the `>` closing type parameters that open at `i`. */
+  private typeParamsEnd(i: number): number {
+    const src = this.src;
+    let depth = 0;
+    for (let k = i; k < src.length; k++) {
+      if (src[k] === '<') depth++;
+      else if (src[k] === '>' && src[k - 1] !== '=' && --depth === 0) return k;
+    }
+    this.fail('EXPECTED', 'expected `>` to close the type parameters', i);
   }
 
   private cell(start: number, at: number, exported: boolean): CellItem {
@@ -271,13 +288,7 @@ class Parser {
     i = skipTrivia(src, nameEnd);
     let typeParams: string | null = null;
     if (src[i] === '<') {
-      let depth = 0;
-      let k = i;
-      for (; k < src.length; k++) {
-        if (src[k] === '<') depth++;
-        else if (src[k] === '>' && src[k - 1] !== '=' && --depth === 0) break;
-      }
-      if (k >= src.length) this.fail('EXPECTED', 'expected `>` to close the type parameters', i);
+      const k = this.typeParamsEnd(i);
       typeParams = src.slice(i + 1, k).trim();
       i = skipTrivia(src, k + 1);
     }

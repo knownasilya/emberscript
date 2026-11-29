@@ -50,6 +50,8 @@ export interface FnItem {
   kind: 'fn';
   exported: boolean;
   name: string;
+  /** `fn first<T>(…)`: the text between the angle brackets. */
+  typeParams: string | null;
   params: Src;
   returnType: string | null;
   /** Either an expression or a `{ … }` block. */
