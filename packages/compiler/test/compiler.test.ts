@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from '@babel/parser';
 import { describe, expect, it } from 'vitest';
-import { compile, parseModule, scopeCss, stripTypes } from '../src/index.js';
+import { compile, fixAll, parseModule, scopeCss, stripTypes } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples');
 
@@ -608,6 +608,67 @@ describe('bind, await, match and affects', () => {
     expect(out).toContain('__t.onCommit(() => { this.__refresh_u(); });');
     expect(out).toContain('"drop"');
     expect(codes(app('  source u := 1\n  action go() affects u {}', '<p />'))).toContain('AFFECTS_TARGET');
+  });
+});
+
+describe('gx fix', () => {
+  const fixed = (src: string) => fixAll(src).source;
+  it('rewrites assignment operators to :=', () => {
+    expect(fixed(comp('  source n := 0\n<button {on "click" () => { n += 2 }} />'))).toContain('n := n + 2');
+    expect(fixed(comp('  source n := 0\n<button {on "click" () => { n++ }} />'))).toContain('n := n + 1');
+    expect(fixed(comp('  source n := 0\n  action f() {\n    n = 3\n  }\n<p />'))).toContain('n := 3');
+    expect(fixed(comp('  source n := 0\n<button {on "click" () => { n *= a + 1 }} />'))).toContain('n := n * (a + 1)');
+  });
+  it('follows arguments, adds drop, and uses {on}', () => {
+    expect(fixed(comp('  source x := @id\n<p>{x}</p>'))).toContain('source x = @id');
+    expect(fixed(comp('  action save(f: FormData) {}\n<form {on "submit" save} />'))).toContain('action save(f: FormData) drop {}');
+    expect(fixed(comp('<button onClick={() => @onSave()} />'))).toContain('<button {on "click" () => @onSave()} />');
+  });
+  it('leaves the source compiling cleanly', () => {
+    const r = fixAll(comp('  source x := @id\n  action save(f: FormData) {\n    x = "a"\n  }\n<form {on "submit" save}><button onClick={() => { x += "!" }} /></form>'));
+    expect(compile(r.source).diagnostics).toEqual([]);
+    expect(r.fixed.map((f) => f.code).sort()).toEqual(['ARG_COPY', 'ASSIGNMENT_OPERATOR', 'ASSIGNMENT_OPERATOR', 'EVENT_ATTRIBUTE', 'SUBMIT_WITHOUT_POLICY']);
+  });
+});
+
+describe('source maps', () => {
+  const B = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  /** For each generated line, the 1-based source line it maps to (0 = none). */
+  const lines = (src: string) => {
+    const r = compile(src, { filename: 'x.gx' });
+    let line = 0;
+    return r.map!.mappings.split(';').map((seg) => {
+      if (!seg) return 0;
+      const vals: number[] = [];
+      let v = 0;
+      let sh = 0;
+      for (const c of seg) {
+        const d = B.indexOf(c);
+        v += (d & 31) << sh;
+        if (d & 32) sh += 5;
+        else {
+          vals.push(v & 1 ? -(v >> 1) : v >> 1);
+          v = 0;
+          sh = 0;
+        }
+      }
+      line += vals[2];
+      return line + 1;
+    });
+  };
+  const src = 'export default component A() {\n  source n := 0\n  u = await fetch("/u") catch => null\n  action go() {\n    n := n + 1\n    await fetch("/x")\n  } catch {}\n  <template>\n    {#await}\n      <p>{n} {u?.status}</p>\n    {else loading}\n      <p>wait</p>\n    {/await}\n    <button {on "click" () => go()}>Go</button>\n  </template>\n}\n';
+  it('maps members, action bodies and template lines to their .gx lines', () => {
+    const r = compile(src, { filename: 'x.gx' });
+    expect(r.map!.sources).toEqual(['x.gx']);
+    expect(r.map!.sourcesContent).toEqual([src]);
+    const gen = r.code.split('\n');
+    const at = (needle: string) => lines(src)[gen.findIndex((l) => l.includes(needle))];
+    expect(at('@tracked n = 0')).toBe(2);
+    expect(at('this.n = this.n + 1')).toBe(5);
+    expect(at('fetch("/x")')).toBe(6);
+    expect(at('<p>wait</p>')).toBe(12);
+    expect(at('<p>{{this.n}}')).toBe(10);
+    expect(at('Go</button>')).toBe(14);
   });
 });
 

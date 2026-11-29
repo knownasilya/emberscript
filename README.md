@@ -142,6 +142,14 @@ Write the types directory for Glint (see above), for CI or projects without the 
 npx gx types
 ```
 
+Apply the fixes that have one right answer (`+=` → `:=`, `source x := @y` → `source x = @y`, `drop` on a submit action, `onClick=` → `{on "click" …}`), then check what's left:
+
+```bash
+npx gx fix app
+```
+
+`gx check --json` includes the same fix as edits (`fix.edits: [{ start, end, text }]`), for editors and agents.
+
 Check without writing anything (exits non-zero on errors, for CI):
 
 ```bash
@@ -780,15 +788,14 @@ npm run check              # typecheck the packages and the playground (Glint)
 
 Limitations:
 
-- **No source maps yet:** errors at run time point into the generated `.gts`, not the `.gx` line.
+- **Source maps are line-level, and stop at the template.** The Vite plugin (and `gx compile --source-map`) maps each generated line to its `.gx` line, so stack traces and breakpoints in members, actions and handlers land on the `.gx` source. Markup inside `<template>` is precompiled by Ember into data, so a template error points at the component, not the line.
 - **Full reloads on edit:** editing a `.gx` file reloads the page; there's no hot module replacement for components.
 - **Regular expression literals** are not recognised by the scanner that finds where embedded code ends. A regex containing an unbalanced bracket or quote will confuse it, so use `new RegExp(…)` in those cases.
 - **Whole-value writes only:** sources are replaced, not deep-tracked, so you write the whole value.
-- **Glint errors in `.gx` code point at the generated file** in `.gx-types/`, not the `.gx` line (the same source-map gap as above).
+- **Glint errors in `.gx` code point at the generated file** in `.gx-types/`, not the `.gx` line: Glint doesn't read source maps.
 
 Roadmap:
 
-- Source maps from `.gx` to `.gts`, so the plugin can map run-time errors and breakpoints back to the `.gx` source.
 - A Glint language plugin that reads `.gx` directly, so editors show type errors on the `.gx` line without the types directory.
 - Editor support: a language server built from the compiler's diagnostics, and a syntax grammar.
 - `affects x` on an action, to refresh related queries after a mutation without an explicit `refresh(x)`.

@@ -5,18 +5,23 @@ import { compile } from './compile.js';
 import { formatDiagnostic } from './format.js';
 import { CODES, explain } from './codes.js';
 import { DEFAULT_TYPES_DIR, writeTypes } from './types.js';
+import { fixAll, fixFor } from './fix.js';
+import { inlineSourceMapComment } from './sourcemap.js';
+
 
 const USAGE = `Usage:
   gx check <file-or-dir>... [--json] [--strict]
                                          Check .gx files and print problems
-  gx compile <file-or-dir>... [--out <dir>] [--target gts|runtime] [--strict]
+  gx compile <file-or-dir>... [--out <dir>] [--target gts|runtime] [--strict] [--source-map]
                                          Compile .gx files (next to each source, or into --out)
+  gx fix <file-or-dir>... [--dry-run]    Apply the mechanical fixes (:=, drop, {on …}, …)
   gx types [<dir>...] [--root <dir>] [--out <dir>]
                                          Write .gx-types/ for Glint: precise types for .gx imports
   gx explain <CODE>                      Explain a diagnostic code, with examples
   gx explain                             List every code
 
   --json     Print diagnostics as JSON (one array), for tools and agents
+  --source-map  Append an inline source map (generated lines → .gx lines)
   --strict   Treat the escape hatches ({{…}} raw Glimmer, class { … }) as errors
 `;
 
@@ -74,15 +79,32 @@ function main(argv: string[]): number {
     process.stderr.write(`Wrote types for ${n} .gx file${n === 1 ? '' : 's'} to ${relative(process.cwd(), resolve(root, outDir)) || '.'}\n`);
     return 0;
   }
+  if (command === 'fix') {
+    const dry = rest.includes('--dry-run');
+    const files = collect(rest.filter((a) => !a.startsWith('--')));
+    let total = 0;
+    for (const { file } of files) {
+      const source = readFileSync(file, 'utf8');
+      const name = relative(process.cwd(), file);
+      const r = fixAll(source, { filename: name });
+      for (const f of r.fixed) process.stderr.write(`${name}:${f.line}: ${f.code}: ${f.title}\n`);
+      total += r.fixed.length;
+      if (!dry && r.source !== source) writeFileSync(file, r.source);
+    }
+    process.stderr.write(`${dry ? 'Would fix' : 'Fixed'} ${total} problem${total === 1 ? '' : 's'} in ${files.length} file${files.length === 1 ? '' : 's'}. Run \`gx check\` for the rest.\n`);
+    return 0;
+  }
   let out: string | null = null;
   let target: 'gts' | 'runtime' = 'gts';
   let json = false;
   let strict = false;
+  let sourceMap = false;
   const paths: string[] = [];
   const all: unknown[] = [];
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--json') json = true;
     else if (rest[i] === '--strict') strict = true;
+    else if (rest[i] === '--source-map') sourceMap = true;
     else if (rest[i] === '--out') out = rest[++i];
     else if (rest[i] === '--target') target = rest[++i] as 'gts' | 'runtime';
     else paths.push(rest[i]);
@@ -99,7 +121,10 @@ function main(argv: string[]): number {
     const name = relative(process.cwd(), file);
     const result = compile(source, { filename: name, target, strict });
     for (const d of result.diagnostics) {
-      if (json) all.push({ file: name, ...d, title: CODES[d.code]?.title, explanation: CODES[d.code]?.why, fix: CODES[d.code]?.good });
+      if (json) {
+        const auto = fixFor(source, d);
+        all.push({ file: name, ...d, title: CODES[d.code]?.title, explanation: CODES[d.code]?.why, example: CODES[d.code]?.good, fix: auto });
+      }
       else process.stderr.write(formatDiagnostic(d, source, name) + '\n\n');
       if (d.severity === 'error') errors++;
       else warnings++;
@@ -109,7 +134,10 @@ function main(argv: string[]): number {
       const dest = out ? join(resolve(out), relative(base, file)) : file;
       const destFile = dest.replace(/\.gx$/, ext);
       mkdirSync(dirname(destFile), { recursive: true });
-      writeFileSync(destFile, `// Compiled from ${relative(dirname(destFile), file)} by EmberScript. Do not edit.\n${result.code}`);
+      const rel = relative(dirname(destFile), file);
+      let text = `// Compiled from ${rel} by EmberScript. Do not edit.\n${result.code}`;
+      if (sourceMap && result.map) text += inlineSourceMapComment({ ...result.map, sources: [rel], mappings: ';' + result.map.mappings }) + '\n';
+      writeFileSync(destFile, text);
     }
   }
   const summary = `${files.length} file${files.length === 1 ? '' : 's'}: ${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}`;

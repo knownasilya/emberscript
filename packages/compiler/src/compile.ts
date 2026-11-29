@@ -1,4 +1,5 @@
 import type {
+  Span,
   ActionMember,
   AwaitMember,
   ComponentItem,
@@ -17,6 +18,7 @@ import { parseModule } from './parse.js';
 import { parse as babelParse } from '@babel/parser';
 import { ParseError, lineStarts, positionOf } from './scan.js';
 import { stripTypes } from './strip.js';
+import { toSourceMap, type SourceMap } from './sourcemap.js';
 import { hashClass, scopeCss } from './css.js';
 
 export type Target = 'gts' | 'runtime';
@@ -42,6 +44,8 @@ export interface CompileResult {
   ok: boolean;
   code: string;
   diagnostics: Diagnostic[];
+  /** A line-level source map from the output back to the `.gx` source (null if it couldn't be made). */
+  map: SourceMap | null;
 }
 
 const RESERVED = new Set([
@@ -63,13 +67,14 @@ interface RawDiag {
 export function compile(source: string, options: CompileOptions = {}): CompileResult {
   const target = options.target ?? 'gts';
   const diags: RawDiag[] = [];
+  let map: SourceMap | null = null;
   const finish = (code: string): CompileResult => {
     const starts = lineStarts(source);
     const diagnostics = diags
       .sort((a, b) => a.start - b.start)
       .filter((d, i, all) => i === 0 || !(all[i - 1].start === d.start && all[i - 1].code === d.code))
       .map((d): Diagnostic => ({ ...d, ...positionOf(starts, d.start) }));
-    return { ok: !diagnostics.some((d) => d.severity === 'error'), code, diagnostics };
+    return { ok: !diagnostics.some((d) => d.severity === 'error'), code, diagnostics, map };
   };
 
   let mod: Module;
@@ -87,9 +92,14 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
     diags.push({ code, message, start, end, severity }),
   );
   let code = gen.run();
+  const filename = options.filename ?? 'input.gx';
+  map = toSourceMap(gen.lineMap, source, filename);
   if (target === 'runtime' && !diags.some((d) => d.severity === 'error')) {
     try {
+      const lines = code.split('\n').length;
       code = stripTypes(code);
+      // Type stripping keeps lines in place unless it removed some.
+      if (code.split('\n').length !== lines) map = null;
     } catch (e) {
       diags.push({ code: 'INTERNAL', message: `could not strip types from the output: ${(e as Error).message}`, start: 0, end: 0, severity: 'error' });
     }
@@ -191,7 +201,21 @@ class ModuleGen {
 
     const body: string[] = [];
     const exports: string[] = [];
+    // The source line of each line of each body chunk, for the source map.
+    const bodyMaps: number[][] = [];
+    const track = () => {
+      while (bodyMaps.length < body.length) {
+        const item = current;
+        const n = body[bodyMaps.length].split('\n').length;
+        const first = item ? this.lineOf(item.span.start) : -1;
+        const last = item ? this.lineOf(Math.max(item.span.end - 1, item.span.start)) : -1;
+        bodyMaps.push(Array.from({ length: n }, (_, i) => (first < 0 ? -1 : Math.min(first + i, last))));
+      }
+    };
+    let current: { span: Span } | null = null;
     for (const item of mod.items) {
+      track();
+      current = item;
       switch (item.kind) {
         case 'import':
           if (this.target === 'gts') body.push(item.text.replace(/;?\s*$/, ';'));
@@ -250,6 +274,7 @@ class ModuleGen {
         case 'component': {
           const cg = new ComponentGen(this, item, resolveModule);
           body.push(cg.run());
+          bodyMaps.push(cg.lineMap);
           if (item.isDefault) exports.push(`default:${item.name}`);
           else if (item.exported) exports.push(item.name);
           break;
@@ -257,6 +282,8 @@ class ModuleGen {
       }
     }
 
+    track();
+    current = null;
     const header: string[] = [];
     if (this.target === 'gts') {
       for (const [module, names] of this.genImports) {
@@ -283,7 +310,29 @@ class ModuleGen {
         else body.push(`__exports.${e} = ${e};`);
       }
     }
-    return [...header, ...(header.length ? [''] : []), ...body.flatMap((b) => [b, ''])].join('\n').trimEnd() + '\n';
+    track();
+    const out = [...header, ...(header.length ? [''] : []), ...body.flatMap((b) => [b, ''])].join('\n').trimEnd() + '\n';
+    // Imports map to the first import; the rest to where each part came from.
+    const firstImport = mod.items.find((i) => i.kind === 'import');
+    const importLine = firstImport ? this.lineOf(firstImport.span.start) : -1;
+    this.lineMap = [...header.map(() => importLine), ...(header.length ? [-1] : []), ...bodyMaps.flatMap((m) => [...m, -1])];
+    return out;
+  }
+
+  /** For each output line, the 0-based source line it came from (-1 for none). */
+  lineMap: number[] = [];
+  #starts: number[] | null = null;
+
+  lineOf(offset: number): number {
+    const starts = (this.#starts ??= lineStarts(this.source));
+    let lo = 0;
+    let hi = starts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= offset) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
   }
 }
 
@@ -325,6 +374,25 @@ class ComponentGen {
   errorRootsMemo = new Map<string, Set<string>>();
   effects: string[] = [];
   localsStack: string[] = [];
+  /** Where generated members come from, for the source map. */
+  origin: Span | null = null;
+  classOrigins: (Span | null)[] = [];
+  helperOrigins: (Span | null)[] = [];
+  /** For each line `run()` returned, the 0-based source line it comes from (or -1). */
+  lineMap: number[] = [];
+  templateLines: number[] = [];
+
+  addMember(...codes: string[]) {
+    for (const code of codes) {
+      this.classMembers.push(code);
+      this.classOrigins.push(this.origin);
+    }
+  }
+
+  addHelper(code: string, at?: number) {
+    this.helpers.push(code);
+    this.helperOrigins.push(at === undefined ? this.origin : { start: at, end: at });
+  }
   /** The TypeScript type of each block local in scope (innermost last), for helper parameters. */
   localTypes = new Map<string, string[]>();
 
@@ -415,7 +483,11 @@ class ComponentGen {
     for (const member of c.members) this.walkMember(member);
     this.checkCycles();
 
-    for (const member of c.members) this.emitMember(member);
+    for (const member of c.members) {
+      this.origin = member.span;
+      this.emitMember(member);
+    }
+    this.origin = null;
 
     // The view.
     if (c.isResource) {
@@ -458,6 +530,15 @@ class ComponentGen {
     if (c.isResource) return this.emitResource();
     let tpl = out.tpl + this.effects.map((e) => `{{${e}}}`).join('');
     tpl = tidyTemplate(tpl);
+    // Each line's source line is that of the first node starting on it (or
+    // the line above's, for lines like `{{else}}`).
+    let last = -1;
+    this.templateLines = tpl.split('\n').map((line) => {
+      const m = MARK_RE_ONE.exec(line);
+      if (m) last = this.m.lineOf(Number(m[1]));
+      return last;
+    });
+    tpl = tpl.replace(MARK_RE, '');
 
     return this.emitClass(tpl);
   }
@@ -646,7 +727,7 @@ class ComponentGen {
           const linked = this.m.rt('linked');
           const t = member.type ? `<${member.type}>` : '';
           const vt = gts ? `: this['__s_${member.name}']['value']` : '';
-          this.classMembers.push(
+          this.addMember(
             `__s_${member.name} = ${linked}${t}(() => ${code});`,
             `get ${member.name}() { return this.__s_${member.name}.value; }`,
             `set ${member.name}(value${vt}) { this.__s_${member.name}.value = value; }`,
@@ -655,11 +736,11 @@ class ComponentGen {
         }
         if (gts) {
           const tracked = this.m.use('@glimmer/tracking', 'tracked');
-          this.classMembers.push(`@${tracked} ${member.name}${this.typeSuffix(member.type)} = ${code};`);
+          this.addMember(`@${tracked} ${member.name}${this.typeSuffix(member.type)} = ${code};`);
         } else {
           const cell = this.m.rt('cell');
           const t = member.type ?? 'any';
-          this.classMembers.push(
+          this.addMember(
             `__s_${member.name} = ${cell}<${t}>(${code});`,
             `get ${member.name}(): ${t} { return this.__s_${member.name}.value; }`,
             `set ${member.name}(value: ${t}) { this.__s_${member.name}.value = value; }`,
@@ -672,10 +753,10 @@ class ComponentGen {
         const t = this.typeSuffix(member.type);
         if (gts) {
           const cached = this.m.use('@glimmer/tracking', 'cached');
-          this.classMembers.push(`@${cached} get ${member.name}()${t} {\n  return ${code};\n}`);
+          this.addMember(`@${cached} get ${member.name}()${t} {\n  return ${code};\n}`);
         } else {
           const cached = this.m.rt('cached');
-          this.classMembers.push(`get ${member.name}()${t} {\n  return ${cached}(this, ${JSON.stringify(member.name)}, () => ${code});\n}`);
+          this.addMember(`get ${member.name}()${t} {\n  return ${cached}(this, ${JSON.stringify(member.name)}, () => ${code});\n}`);
         }
         break;
       }
@@ -693,17 +774,17 @@ class ComponentGen {
         if (!gts && /^\s*@[A-Za-z]/m.test(member.body.text)) {
           this.report('RAW_DECORATOR', 'decorators in `class { … }` need a build step: they work in the .gts output (the Vite plugin or `gx compile`), not in the in-browser runtime target', member.span.start, member.span.start + 5);
         }
-        this.classMembers.push(dedent(member.body.text).trim());
+        this.addMember(dedent(member.body.text).trim());
         break;
       }
       case 'service': {
         if (gts) {
           const service = this.m.use('@ember/service', 'service');
           const reg = member.registryName === member.name ? '' : `(${JSON.stringify(member.registryName)})`;
-          this.classMembers.push(`@${service}${reg} declare ${member.name}${member.type ? `: ${member.type}` : ': any'};`);
+          this.addMember(`@${service}${reg} declare ${member.name}${member.type ? `: ${member.type}` : ': any'};`);
         } else {
           const serviceFor = this.m.rt('serviceFor');
-          this.classMembers.push(`get ${member.name}() {\n  return ${serviceFor}(this, ${JSON.stringify(member.registryName)});\n}`);
+          this.addMember(`get ${member.name}() {\n  return ${serviceFor}(this, ${JSON.stringify(member.registryName)});\n}`);
         }
         break;
       }
@@ -716,7 +797,7 @@ class ComponentGen {
         let ast = w.ast;
         while (ast?.type?.startsWith('TS')) ast = ast.expression;
         const logic = ast?.type === 'ObjectExpression' ? `${this.m.use('xstate', 'createMachine', '__createMachine')}(${w.code})` : w.code;
-        this.classMembers.push(`${member.name} = ${machine}(this, ${logic});`);
+        this.addMember(`${member.name} = ${machine}(this, ${logic});`);
         break;
       }
     }
@@ -749,31 +830,31 @@ class ComponentGen {
     if (gts) {
       const tracked = this.m.use('@glimmer/tracking', 'tracked');
       const cached = this.m.use('@glimmer/tracking', 'cached');
-      this.classMembers.push(`@${tracked} __${name}_v = 0;`);
-      this.classMembers.push(`@${cached} get __${name}_q() {\n  return ${when}([${upstream.join(', ')}], () => ${callCode});\n}`);
+      this.addMember(`@${tracked} __${name}_v = 0;`);
+      this.addMember(`@${cached} get __${name}_q() {\n  return ${when}([${upstream.join(', ')}], () => ${callCode});\n}`);
     } else {
       const cell = this.m.rt('cell');
       const cached = this.m.rt('cached');
-      this.classMembers.push(`__s___${name}_v = ${cell}(0);`);
-      this.classMembers.push(`get __${name}_v(): number { return this.__s___${name}_v.value; }`);
-      this.classMembers.push(`set __${name}_v(value: number) { this.__s___${name}_v.value = value; }`);
-      this.classMembers.push(`get __${name}_q() {\n  return ${cached}(this, ${JSON.stringify(`__${name}_q`)}, () => ${when}([${upstream.join(', ')}], () => ${callCode}));\n}`);
+      this.addMember(`__s___${name}_v = ${cell}(0);`);
+      this.addMember(`get __${name}_v(): number { return this.__s___${name}_v.value; }`);
+      this.addMember(`set __${name}_v(value: number) { this.__s___${name}_v.value = value; }`);
+      this.addMember(`get __${name}_q() {\n  return ${cached}(this, ${JSON.stringify(`__${name}_q`)}, () => ${when}([${upstream.join(', ')}], () => ${callCode}));\n}`);
     }
     const settle = this.m.rt('settle');
-    this.classMembers.push(
+    this.addMember(
       `get __${name}_s(): ${stateType} {\n  return ${settle}(this, ${JSON.stringify(name)}, ${version}, ${stateFn}(this.__${name}_q));\n}`,
     );
     const t = this.typeSuffix(member.type);
     const guessed = this.m.rt('guessed');
     if (member.catchExpr) {
       const param = member.catchParam ?? '__error';
-      this.classMembers.push(
+      this.addMember(
         `get ${name}()${t} {\n  return ${guessed}(this, ${JSON.stringify(name)}, () => {\n    const s = this.__${name}_s;\n    if (s.isError) {\n      const ${param} = s.reason;\n      return ${info.catchWalk!.code};\n    }\n    return ${valueFn}(s, '${kind}');\n  });\n}`,
       );
     } else {
-      this.classMembers.push(`get ${name}()${t} {\n  return ${guessed}(this, ${JSON.stringify(name)}, () => ${valueFn}(this.__${name}_s, '${kind}'));\n}`);
+      this.addMember(`get ${name}()${t} {\n  return ${guessed}(this, ${JSON.stringify(name)}, () => ${valueFn}(this.__${name}_s, '${kind}'));\n}`);
     }
-    this.classMembers.push(`__refresh_${name} = () => {\n  this.__${name}_v++;\n};`);
+    this.addMember(`__refresh_${name} = () => {\n  this.__${name}_v++;\n};`);
   }
 
   emitAction(member: ActionMember, w: WalkResult) {
@@ -811,8 +892,8 @@ class ComponentGen {
     }
     // Refreshed on success, before the action's guesses are released, so the
     // guessed values stay up until the new data arrives.
-    if (refreshes.length) body = `{\n  __t.onCommit(() => { ${refreshes.join(' ')} });${body.slice(1)}`;
-    this.classMembers.push(`${member.name} = ${action}(this, ${JSON.stringify(member.name)}, async (${params}) => ${body}${extra});`);
+    if (refreshes.length) body = `{ __t.onCommit(() => { ${refreshes.join(' ')} });${body.slice(1)}`;
+    this.addMember(`${member.name} = ${action}(this, ${JSON.stringify(member.name)}, async (${params}) => ${body}${extra});`);
   }
 
   emitEffect(member: EffectMember) {
@@ -829,7 +910,7 @@ class ComponentGen {
     const id = `__effect${++this.counter}`;
     const effect = this.m.rt('effect');
     const asyncKw = body.hasAwait ? 'async ' : '';
-    this.classMembers.push(
+    this.addMember(
       `get ${id}() {\n  return ${effect}(this, ${JSON.stringify(id)}, [${deps.map((d) => d.code).join(', ')}], ${asyncKw}() => ${body.code});\n}`,
     );
     this.effects.push(`this.${id}`);
@@ -845,6 +926,14 @@ class ComponentGen {
   }
 
   renderNode(node: MarkupNode, ctx: ViewCtx): RenderOut {
+    const out = this.renderNodeInner(node, ctx);
+    // Marks where this node came from, for the source map (removed after tidying).
+    if (node.kind !== 'text') out.tpl = `${MARK_OPEN}${node.span.start}${MARK_CLOSE}${out.tpl}`;
+    return out;
+  }
+
+  renderNodeInner(node: MarkupNode, ctx: ViewCtx): RenderOut {
+    this.origin = { start: node.span.start, end: node.span.start };
     switch (node.kind) {
       case 'text':
         // Glimmer treats whitespace like HTML, so the source's layout is kept.
@@ -956,7 +1045,7 @@ class ComponentGen {
           const cases = node.match.cases.map((c) => `__v === (${walk(c, opts).code})`).join(' || ');
           const locals = ctx.locals.filter((l) => new RegExp(`\\b${l}\\b`).test(node.match!.subject.text));
           const params = locals.map((l) => `${l}: ${this.typeOfLocal(l)}`).join(', ');
-          this.helpers.push(
+          this.addHelper(
             `// {#match} without {else}: a missing case fails to type-check here.\n__match${++this.counter} = (${params}): void => {\n  const __v = ${subject};\n  if (${cases}) return;\n  const __missingCase: never = __v;\n  void __missingCase;\n};`,
           );
         }
@@ -996,7 +1085,7 @@ class ComponentGen {
         }
         const id = `__pending${++this.counter}`;
         const anyPending = this.m.rt('anyPending');
-        this.helpers.push(`get ${id}(): boolean {\n  return ${anyPending}(${states.join(', ')});\n}`);
+        this.addHelper(`get ${id}(): boolean {\n  return ${anyPending}(${states.join(', ')});\n}`);
         out.tpl = `{{#if this.${id}}}${fallback.tpl}{{else}}${body.tpl}{{/if}}`;
         return out;
       }
@@ -1017,7 +1106,7 @@ class ComponentGen {
         }
         const id = `__error${++this.counter}`;
         const firstError = this.m.rt('firstError');
-        this.helpers.push(`get ${id}(): Error | null {\n  return ${firstError}(${states.join(', ')});\n}`);
+        this.addHelper(`get ${id}(): Error | null {\n  return ${firstError}(${states.join(', ')});\n}`);
         out.tpl = `{{#if this.${id}}}{{#let this.${id} as |${node.param}|}}${fallback.tpl}{{/let}}{{else}}${body.tpl}{{/if}}`;
         return out;
       }
@@ -1172,7 +1261,7 @@ class ComponentGen {
         if (am?.kind === 'action' && !am.policy) {
           this.report('SUBMIT_WITHOUT_POLICY', `\`${name}\` can run twice if the form is submitted twice: add \`drop\` (\`action ${name}(…) drop { … }\`)`, mod.span.start, mod.span.end, 'warning');
         }
-        this.helpers.push(`${id} = ${this.m.rt('submit')}(this.${name});`);
+        this.addHelper(`${id} = ${this.m.rt('submit')}(this.${name});`);
         parts.push(`{{${on} "submit" this.${id}}}`);
         continue;
       }
@@ -1324,11 +1413,11 @@ class ComponentGen {
     if (locals.length) {
       // Block locals come from `{{#each}}`/`{{#let}}`: typed from what they range over.
       const params = locals.map((l) => (this.gts ? `${l}: ${this.typeOfLocal(l)}` : l)).join(', ');
-      this.helpers.push(`${id} = (${params}) => ${wrapForArrow(code)};`);
+      this.addHelper(`${id} = (${params}) => ${wrapForArrow(code)};`, e.start);
       return res(`this.${id} ${locals.join(' ')}`, `(this.${id} ${locals.join(' ')})`);
     }
-    if (isFn) this.helpers.push(`${id} = ${code};`);
-    else this.helpers.push(`get ${id}() {\n  return ${code};\n}`);
+    if (isFn) this.addHelper(`${id} = ${code};`, e.start);
+    else this.addHelper(`get ${id}() {\n  return ${code};\n}`, e.start);
     return res(`this.${id}`, `this.${id}`);
   }
 
@@ -1434,17 +1523,17 @@ class ComponentGen {
       : '{}';
     const tp = c.typeParams ? `<${c.typeParams}>` : '';
     const exp = this.gts && c.exported ? (c.isDefault ? 'export default ' : 'export ') : '';
-    const members: string[] = [];
-    if (this.usesStore) members.push(`get store() {\n  return ${this.m.rt('storeFor')}(this);\n}`);
-    if (this.usesRouter) members.push(`get router() {\n  return ${this.m.rt('routerFor')}(this);\n}`);
-    members.push(...this.classMembers, ...this.helpers);
+    const members: Entry[] = [];
+    if (this.usesStore) members.push({ code: `get store() {\n  return ${this.m.rt('storeFor')}(this);\n}`, origin: null });
+    if (this.usesRouter) members.push({ code: `get router() {\n  return ${this.m.rt('routerFor')}(this);\n}`, origin: null });
+    members.push(...this.originEntries());
     const run = this.effects.map((e) => `${e};\n`).join('');
-    members.push(`__run() {\n${indent(`${run}return this.value;`, '  ')}\n}`);
-    return [
-      `${exp}class ${c.name}${tp} extends ${Resource}<${args}> {`,
-      members.map((m) => indent(m, '  ')).join('\n\n'),
-      '}',
-    ].join('\n');
+    members.push({ code: `__run() {\n${indent(`${run}return this.value;`, '  ')}\n}`, origin: c.nameSpan });
+    return this.assemble(
+      [{ code: `${exp}class ${c.name}${tp} extends ${Resource}<${args}> {`, origin: c.nameSpan }],
+      members,
+      [{ code: '}', origin: { start: c.span.end - 1, end: c.span.end - 1 } }],
+    );
   }
 
   emitClass(tpl: string): string {
@@ -1452,7 +1541,6 @@ class ComponentGen {
     const gts = this.gts;
     const Component = this.m.use('@glimmer/component', 'default', 'Component');
     const sigName = `${c.name}Signature`;
-    const lines: string[] = [];
     const blocks = this.blocks.size
       ? `\n  Blocks: { ${[...this.blocks].map(([b, ts]) => `${/^[A-Za-z_$][\w$]*$/.test(b) ? b : JSON.stringify(b)}: [${ts.join(', ')}]`).join('; ')} };`
       : '';
@@ -1462,46 +1550,113 @@ class ComponentGen {
       : '{}';
     const tp = c.typeParams ? `<${c.typeParams}>` : '';
     const tpNames = c.typeParams ? `<${splitTypeParams(c.typeParams).join(', ')}>` : '';
-    lines.push(`interface ${sigName}${tp} {\n  Args: ${args};${blocks}${element}\n}`);
-    lines.push('');
+    const head: Entry[] = [];
+    head.push({ code: `interface ${sigName}${tp} {\n  Args: ${args};${blocks}${element}\n}`, origin: c.nameSpan });
+    head.push({ code: '', origin: null });
     const exp = gts && c.exported ? (c.isDefault ? 'export default ' : 'export ') : '';
-    lines.push(`${exp}class ${c.name}${tp} extends ${Component}<${sigName}${tpNames}> {`);
-    const members: string[] = [];
+    head.push({ code: `${exp}class ${c.name}${tp} extends ${Component}<${sigName}${tpNames}> {`, origin: c.nameSpan });
+    const members: Entry[] = [];
     if (this.usesStore) {
       if (gts) {
         const service = this.m.use('@ember/service', 'service');
         const Store = this.m.useType('@warp-drive/core', 'Store');
-        members.push(`@${service} declare store: ${Store};`);
+        members.push({ code: `@${service} declare store: ${Store};`, origin: null });
       } else {
         const storeFor = this.m.rt('storeFor');
-        members.push(`get store() {\n  return ${storeFor}(this);\n}`);
+        members.push({ code: `get store() {\n  return ${storeFor}(this);\n}`, origin: null });
       }
     }
     if (this.usesRouter) {
       if (gts) {
         const service = this.m.use('@ember/service', 'service');
         const RouterService = this.m.useType('@ember/routing/router-service', 'default', 'RouterService');
-        members.push(`@${service}('router') declare router: ${RouterService};`);
+        members.push({ code: `@${service}('router') declare router: ${RouterService};`, origin: null });
       } else {
         const routerFor = this.m.rt('routerFor');
-        members.push(`get router() {\n  return ${routerFor}(this);\n}`);
+        members.push({ code: `get router() {\n  return ${routerFor}(this);\n}`, origin: null });
       }
     }
-    members.push(...this.classMembers, ...this.helpers);
-    if (gts) members.push(`<template>\n${indent(tpl, '  ')}\n</template>`);
-    lines.push(members.map((m) => indent(m, '  ')).join('\n\n'));
-    lines.push('}');
+    members.push(...this.originEntries());
+    if (gts) members.push({ code: `<template>\n${indent(tpl, '  ')}\n</template>`, origin: null, template: true });
+    const tail: Entry[] = [{ code: '}', origin: { start: c.span.end - 1, end: c.span.end - 1 } }];
     if (!gts) {
       const template = this.m.use('@ember/template-compiler/runtime', 'template', '__template');
       const scope = [...this.templateScope].sort();
-      lines.push('');
-      lines.push(
-        `${template}(${JSON.stringify(tpl)}, {\n  component: ${c.name},\n  scope: () => ({ ${scope.join(', ')} }),\n});`,
-      );
+      tail.push({ code: '', origin: null });
+      tail.push({
+        code: `${template}(${JSON.stringify(tpl)}, {\n  component: ${c.name},\n  scope: () => ({ ${scope.join(', ')} }),\n});`,
+        origin: c.nameSpan,
+      });
     }
-    return lines.join('\n');
+    return this.assemble(head, members, tail);
   }
 
+  originEntries(): Entry[] {
+    return [
+      ...this.classMembers.map((code, i) => ({ code, origin: this.classOrigins[i] })),
+      ...this.helpers.map((code, i) => ({ code, origin: this.helperOrigins[i] })),
+    ];
+  }
+
+  /**
+   * Joins the class's pieces (members indented, separated by blank lines) and
+   * records, in `lineMap`, the source line each output line comes from.
+   */
+  assemble(head: Entry[], members: Entry[], tail: Entry[]): string {
+    const lineOf = (o: number) => this.m.lineOf(o);
+    const out: string[] = [];
+    const map: number[] = [];
+    const add = (e: Entry, ind: string) => {
+      const lines = (ind ? indent(e.code, ind) : e.code).split('\n');
+      if (e.template) {
+        // The template keeps the source's layout: line j of its content is
+        // line j after the source's `<template>`.
+        const src = this.m.source;
+        const open = src.lastIndexOf('<template', this.c.view[0]?.span.start ?? this.c.span.end);
+        const close = src.lastIndexOf('</template>', this.c.span.end);
+        const gt = src.indexOf('>', open) + 1;
+        let first = gt;
+        while (first < close && /\s/.test(src[first])) first++;
+        const l0 = lineOf(first);
+        const last = lineOf(close);
+        lines.forEach((l, j) => {
+          out.push(l);
+          const t = this.templateLines[j - 1];
+          map.push(j === 0 ? lineOf(open) : j === lines.length - 1 ? last : t !== undefined && t >= 0 ? t : Math.min(l0 + j - 1, last));
+        });
+        return;
+      }
+      const startLine = e.origin ? lineOf(e.origin.start) : -1;
+      const span = e.origin ? lineOf(Math.max(e.origin.end - 1, e.origin.start)) - startLine + 1 : 1;
+      lines.forEach((l, i) => {
+        out.push(l);
+        map.push(startLine < 0 ? -1 : startLine + Math.min(i, span - 1));
+      });
+    };
+    for (const e of head) add(e, '');
+    members.forEach((e, i) => {
+      if (i > 0) {
+        out.push('');
+        map.push(-1);
+      }
+      add(e, '  ');
+    });
+    for (const e of tail) add(e, '');
+    this.lineMap = map;
+    return out.join('\n');
+  }
+
+}
+
+const MARK_OPEN = '\uE000';
+const MARK_CLOSE = '\uE001';
+const MARK_RE = /\uE000\d+\uE001/g;
+const MARK_RE_ONE = /\uE000(\d+)\uE001/;
+
+interface Entry {
+  code: string;
+  origin: Span | null;
+  template?: boolean;
 }
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);

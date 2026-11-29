@@ -7,3 +7,7 @@ export { formatDiagnostic } from './format.js';
 export type * from './ast.js';
 export { CODES, explain } from './codes.js';
 export type { CodeInfo } from './codes.js';
+export { fixFor, fixAll, applyEdits } from './fix.js';
+export type { Edit, Fix } from './fix.js';
+export { toSourceMap, inlineSourceMapComment } from './sourcemap.js';
+export type { SourceMap } from './sourcemap.js';

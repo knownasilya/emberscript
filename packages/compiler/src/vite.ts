@@ -164,7 +164,9 @@ export function emberscript(options: EmberScriptOptions = {}) {
           loc: { file, line: first.line, column: first.column - 1 },
         });
       }
-      return { code: result.code, map: null };
+      // Line-level map back to the .gx source, so stack traces, breakpoints
+      // and the error overlay point at .gx lines.
+      return { code: result.code, map: result.map ? { ...result.map, sources: [file] } : null };
     },
 
     configureServer(server: DevServer) {
