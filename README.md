@@ -811,7 +811,7 @@ npm run check              # typecheck the packages and the playground (Glint)
 Limitations:
 
 - **Source maps are line-level, and stop at the template.** The Vite plugin (and `gx compile --source-map`) maps each generated line to its `.gx` line, so stack traces and breakpoints in members, actions and handlers land on the `.gx` source. Markup inside `<template>` is precompiled by Ember into data, so a template error points at the component, not the line.
-- **Full reloads on edit:** editing a `.gx` file reloads the page; there's no hot module replacement for components.
+- **Full reloads on edit:** editing a `.gx` file reloads the page. `.gx` modules are served as ordinary `.gts`, so they work with [ember-vite-hmr](https://github.com/patricklx/ember-vite-hmr) like any component; but with Ember 7.4's template compiler (v4; the addon targets v2) the swapped component only shows after the next render of its parent, for `.gts` and `.gx` alike, so the playground keeps full reloads for now.
 - **Whole-value writes only:** sources are replaced, not deep-tracked, so you write the whole value.
 - **Glint errors in `.gx` code point at the generated file** in `.gx-types/`, not the `.gx` line: Glint doesn't read source maps.
 
