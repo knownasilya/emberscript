@@ -297,7 +297,8 @@ class Parser {
       const pEnd = skipBalanced(src, i);
       let k = i + 1;
       while (k < pEnd - 1) {
-        let comma = findAtDepth0(src, k, (j) => src[j] === ',', pEnd - 1);
+        // Commas inside a type's angle brackets (`Record<string, unknown>`) don't split arguments.
+        let comma = findAtDepth0(src, k, (j) => src[j] === ',' && angleDepth(src, k, j) === 0, pEnd - 1);
         if (comma === -1) comma = pEnd - 1;
         const part = trimSrc(src, k, comma);
         if (part.text) {
@@ -1235,3 +1236,13 @@ function stripComments(text: string): string {
   return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 }
 
+
+/** The `<…>` nesting between `from` and `to`, ignoring `=>`. */
+function angleDepth(src: string, from: number, to: number): number {
+  let d = 0;
+  for (let i = from; i < to; i++) {
+    if (src[i] === '<') d++;
+    else if (src[i] === '>' && src[i - 1] !== '=') d = Math.max(0, d - 1);
+  }
+  return d;
+}

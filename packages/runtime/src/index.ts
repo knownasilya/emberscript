@@ -152,7 +152,12 @@ function normalizeError(reason: unknown): Error {
 }
 
 /** Glimmer treats `[]` as falsy in `{{#if}}`; `.gx` follows JavaScript. */
-export function truthy(v: unknown): boolean {
+/**
+ * JavaScript truthiness for `{#if}` (Glimmer treats `[]` as false). Declared
+ * as a type guard so Glint narrows the value inside the block, as it would
+ * for `{{#if value}}`.
+ */
+export function truthy<T>(v: T): v is Exclude<T, null | undefined | false | 0 | ''> {
   return !!v;
 }
 
@@ -370,7 +375,7 @@ export function action<A extends unknown[], R>(
   name: string,
   fn: (t: Transaction, ...args: A) => Promise<R>,
   waitFor?: () => unknown[],
-  onError?: (error: unknown) => unknown,
+  onError?: (error: unknown, ...args: A) => unknown,
   policy?: Policy,
 ): (...args: A) => Promise<R | undefined> {
   const running = new Set<Transaction>();
@@ -384,7 +389,9 @@ export function action<A extends unknown[], R>(
     state.pending++;
     state.error = null;
     try {
-      if (waitFor) await t.step(ready(waitFor));
+      // Wait for the data the action reads, unless it has already loaded (then the
+      // body runs at once, still inside the event that called it).
+      if (waitFor && !loadedNow(waitFor())) await t.step(ready(waitFor));
       const result = await fn(t, ...args);
       if (t.isCancelled) throw new Cancelled();
       await t.commit();
@@ -395,7 +402,7 @@ export function action<A extends unknown[], R>(
       if (e instanceof Cancelled) return undefined as R;
       state.error = normalizeError(e);
       if (onError) {
-        await onError(e);
+        await onError(e, ...args);
         return undefined as R;
       }
       throw e;
@@ -450,7 +457,11 @@ export function action<A extends unknown[], R>(
     // Start on the next microtask, never inside the caller: an action called
     // while Ember is rendering (from a modifier, say) can then write state
     // that the render has already read, which Ember otherwise rejects.
-    const promise = Promise.resolve().then(() => start(...args));
+    // Called with an event, it starts at once: it's an event handler (never
+    // part of a render), and `event.preventDefault()` only works while the
+    // event is being dispatched.
+    const fromEvent = typeof Event !== 'undefined' && args.some((a) => a instanceof Event);
+    const promise = fromEvent ? Promise.resolve(start(...args)) : Promise.resolve().then(() => start(...args));
     hold(promise, `action ${name}`);
     // Event handlers call actions without awaiting them. Report the failure
     // here instead of as an unhandled rejection; `await`ing callers still get it.
@@ -458,6 +469,18 @@ export function action<A extends unknown[], R>(
     return promise;
   };
 }
+
+/** True if every value in `qs` is known to have settled already. */
+function loadedNow(qs: unknown[]): boolean {
+  return qs.every((q) => {
+    if (!q || typeof (q as Promise<unknown>).then !== 'function') return isBlocked(q) ? !q.__blocked.isPending : true;
+    const st = promiseStates.get(q as object) ?? settledStates.get(q as object);
+    return !!st && !st.isPending;
+  });
+}
+
+/** Lets integrations (the WarpDrive entry) report a request's state for `loadedNow`. */
+export const settledStates = new WeakMap<object, { isPending: boolean }>();
 
 /**
  * Waits until the requests an action reads have settled. A request whose

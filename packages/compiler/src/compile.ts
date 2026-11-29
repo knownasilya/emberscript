@@ -414,7 +414,8 @@ class ComponentGen {
     return listType === 'unknown' ? null : `(NonNullable<${listType}> extends Iterable<infer U> ? U : any)`;
   }
   /** The tag `...attributes` is applied to, for the signature's `Element`. */
-  elementType: string | null = null;
+  /** Tags that receive `...attributes`: the signature's `Element`. */
+  elementTypes = new Set<string>();
   /** For the `runtime` target: the class that scopes this component's styles. */
   scopeClass: string | null = null;
 
@@ -593,7 +594,7 @@ class ComponentGen {
             ...base,
             mode: 'block',
             imperative: true,
-            params: member.catchParam ? [member.catchParam] : [],
+            params: [...(member.catchParam ? [member.catchParam] : []), ...params],
             context: "an action's catch block",
           });
         }
@@ -617,7 +618,7 @@ class ComponentGen {
   /** The member names a `class { … }` block declares. */
   rawMemberNames(body: Src): string[] {
     try {
-      const ast: any = babelParse(`class __Raw {${body.text}}`, { sourceType: 'module', plugins: ['typescript', 'decorators-legacy'] });
+      const ast: any = babelParse(`class __Raw extends Object {${body.text}}`, { sourceType: 'module', plugins: ['typescript', 'decorators-legacy'] });
       const names: string[] = [];
       for (const m of ast.program.body[0].body.body) if (m.key?.type === 'Identifier' && !m.computed) names.push(m.key.name);
       return names;
@@ -728,7 +729,7 @@ class ComponentGen {
           const t = member.type ? `<${member.type}>` : '';
           const vt = gts ? `: this['__s_${member.name}']['value']` : '';
           this.addMember(
-            `__s_${member.name} = ${linked}${t}(() => ${code});`,
+            `__s_${member.name} = ${linked}${t}(() => ${wrapForArrow(code)});`,
             `get ${member.name}() { return this.__s_${member.name}.value; }`,
             `set ${member.name}(value${vt}) { this.__s_${member.name}.value = value; }`,
           );
@@ -871,8 +872,10 @@ class ComponentGen {
     const info = this.info.get(member.name)!;
     // `catch (e) { … }` handles the failure: guesses are still undone and
     // `failure(action)` still reports it, but it is not rethrown or logged.
-    const param = member.catchParam ? (this.gts ? `${member.catchParam}: any` : member.catchParam) : '';
-    const onError = info.catchWalk ? `, async (${param}) => ${info.catchWalk.code}` : '';
+    // The catch sees the error and the action's parameters.
+    const errParam = member.catchParam ? (this.gts ? `${member.catchParam}: any` : member.catchParam) : this.gts ? '__error: any' : '__error';
+    const catchParams = member.params.text.trim() ? `${errParam}, ${member.params.text}` : member.catchParam ? errParam : '';
+    const onError = info.catchWalk ? `, async (${catchParams}) => ${info.catchWalk.code}` : '';
     const policy = member.policy ? `, ${JSON.stringify(member.policy)}` : '';
     const extra = policy
       ? `, ${waitFor}, ${onError ? onError.slice(2) : 'undefined'}${policy}`
@@ -1210,7 +1213,8 @@ class ComponentGen {
     for (const attr of node.attrs) {
       if (attr.name === '...attributes') {
         parts.push('...attributes');
-        if (!isComponent) this.elementType ??= node.tag.toLowerCase();
+        // On a component, the element is that component's: typed as a DOM Element.
+        this.elementTypes.add(isComponent ? '*' : node.tag);
         continue;
       }
       if (attr.name.startsWith('@')) {
@@ -1405,6 +1409,17 @@ class ComponentGen {
       }
     }
 
+    // `f(a.b, "x")` with a module function and plain arguments: a helper call in
+    // the template, so it sees what an enclosing `{#if}` narrowed.
+    if (use === 'value' && ast?.type === 'CallExpression' && ast.callee.type === 'Identifier' && ast.arguments.length) {
+      const fb = this.resolve(ast.callee.name);
+      const args = ast.arguments.map((a: any) => this.asPath(a) ?? literal(a));
+      if (fb && (fb.kind === 'module' || fb.kind === 'module-io') && args.every((a: string | null) => a !== null)) {
+        this.templateScope.add(ast.callee.name);
+        const inv = `${ast.callee.name} ${args.join(' ')}`;
+        return res(inv, `(${inv})`);
+      }
+    }
     const code = use === 'cond' ? `!!(${w.code})` : use === 'not' ? `!(${w.code})` : w.code;
     const locals = ctx.locals.filter((l) => w.locals.has(l));
     const id = `__e${++this.counter}`;
@@ -1544,14 +1559,19 @@ class ComponentGen {
     const blocks = this.blocks.size
       ? `\n  Blocks: { ${[...this.blocks].map(([b, ts]) => `${/^[A-Za-z_$][\w$]*$/.test(b) ? b : JSON.stringify(b)}: [${ts.join(', ')}]`).join('; ')} };`
       : '';
-    const element = this.elementType ? `\n  Element: HTMLElementTagNameMap[${JSON.stringify(this.elementType)}];` : '';
+    const elementOf = (tag: string) =>
+      tag === '*' ? 'Element' : SVG_TAGS.has(tag) ? `SVGElementTagNameMap[${JSON.stringify(tag)}]` : `HTMLElementTagNameMap[${JSON.stringify(tag.toLowerCase())}]`;
+    if (this.elementTypes.has('*') && this.elementTypes.size > 1) this.elementTypes.delete('*');
+    const element = this.elementTypes.size ? `\n  Element: ${[...this.elementTypes].map(elementOf).join(' | ')};` : '';
     const args = c.args.length
       ? `{ ${c.args.map((a) => `${a.name}${a.optional ? '?' : ''}: ${a.type ?? 'unknown'}`).join('; ')} }`
       : '{}';
     const tp = c.typeParams ? `<${c.typeParams}>` : '';
     const tpNames = c.typeParams ? `<${splitTypeParams(c.typeParams).join(', ')}>` : '';
     const head: Entry[] = [];
-    head.push({ code: `interface ${sigName}${tp} {\n  Args: ${args};${blocks}${element}\n}`, origin: c.nameSpan });
+    // Exported with the component, so callers can type what they pass.
+    const sigExport = gts && c.exported ? 'export ' : '';
+    head.push({ code: `${sigExport}interface ${sigName}${tp} {\n  Args: ${args};${blocks}${element}\n}`, origin: c.nameSpan });
     head.push({ code: '', origin: null });
     const exp = gts && c.exported ? (c.isDefault ? 'export default ' : 'export ') : '';
     head.push({ code: `${exp}class ${c.name}${tp} extends ${Component}<${sigName}${tpNames}> {`, origin: c.nameSpan });
@@ -1647,6 +1667,8 @@ class ComponentGen {
   }
 
 }
+
+const SVG_TAGS = new Set(['svg', 'g', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse', 'text', 'tspan', 'use', 'defs', 'symbol', 'image', 'foreignObject', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'mask', 'pattern']);
 
 const MARK_OPEN = '\uE000';
 const MARK_CLOSE = '\uE001';

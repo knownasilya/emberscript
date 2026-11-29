@@ -41,9 +41,13 @@ export const GLOBALS = new Set([
   'localStorage', 'sessionStorage', 'crypto', 'fetch', 'alert', 'confirm', 'prompt', 'setTimeout', 'clearTimeout',
   'setInterval', 'clearInterval', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame', 'URL',
   'URLSearchParams', 'Event', 'KeyboardEvent', 'MouseEvent', 'HTMLElement', 'HTMLInputElement', 'FormData',
-  'AbortController',
+  'AbortController', 'AbortSignal', 'history', 'screen', 'performance', 'Blob', 'File', 'FileReader', 'Image',
+  'HTMLElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLFormElement', 'HTMLButtonElement', 'HTMLImageElement',
+  'Element', 'Node', 'SubmitEvent', 'InputEvent', 'FocusEvent', 'CustomEvent', 'DOMException', 'IntersectionObserver',
+  'ResizeObserver', 'MutationObserver', 'atob', 'btoa', 'TextEncoder', 'TextDecoder', 'Response', 'Request', 'Headers',
+  'matchMedia', 'getComputedStyle', 'scrollTo', 'open', 'Reflect', 'Proxy', 'Uint8Array', 'ArrayBuffer',
 ]);
-export const IO_GLOBALS = new Set(['fetch', 'alert', 'confirm', 'prompt', 'setTimeout', 'setInterval', 'queueMicrotask', 'requestAnimationFrame']);
+export const IO_GLOBALS = new Set(['fetch', 'alert', 'confirm', 'prompt', 'setTimeout', 'setInterval', 'queueMicrotask', 'requestAnimationFrame', 'open', 'scrollTo']);
 
 export type Resolver = (name: string) => Binding | undefined;
 export type Report = (code: string, message: string, start: number, end: number) => void;

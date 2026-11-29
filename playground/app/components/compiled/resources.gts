@@ -40,7 +40,7 @@ class CityTime extends Component<CityTimeSignature> {
   </template>
 }
 
-interface WorldClockSignature {
+export interface WorldClockSignature {
   Args: {};
 }
 

@@ -32,7 +32,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@babel/parser": "^7.28.0"
+    "@babel/parser": "^7.28.0",
+    "@glimmer/syntax": "^0.97.0",
+    "content-tag": "^4.3.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

@@ -13,7 +13,7 @@ import { query } from '@warp-drive/utilities/json-api';
 
 type Post = { id: string; title: string }
 
-interface HomeSignature {
+export interface HomeSignature {
   Args: {};
 }
 

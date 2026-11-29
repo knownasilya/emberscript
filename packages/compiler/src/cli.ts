@@ -17,6 +17,8 @@ const USAGE = `Usage:
                                          Compile .gx files (next to each source, or into --out)
   gx fix <file-or-dir>... [--dry-run]    Apply the mechanical fixes (:=, drop, {on …}, …)
   gx fmt <file-or-dir>... [--check]      Re-indent .gx files (--check: list unformatted files, exit 1)
+  gx from-gts <file.gts>... [--out <dir>]
+                                         Convert Glimmer components to .gx (next to each, or into --out)
   gx types [<dir>...] [--root <dir>] [--out <dir>]
                                          Write .gx-types/ for Glint: precise types for .gx imports
   gx explain <CODE>                      Explain a diagnostic code, with examples
@@ -48,7 +50,7 @@ function collect(paths: string[]): { file: string; base: string }[] {
   return out;
 }
 
-function main(argv: string[]): number {
+async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   if (!command || command === '-h' || command === '--help') {
     process.stdout.write(USAGE);
@@ -80,6 +82,31 @@ function main(argv: string[]): number {
     const n = writeTypes(root, dirs.length ? dirs.map((d) => resolve(d)) : ['.'], outDir);
     process.stderr.write(`Wrote types for ${n} .gx file${n === 1 ? '' : 's'} to ${relative(process.cwd(), resolve(root, outDir)) || '.'}\n`);
     return 0;
+  }
+  if (command === 'from-gts') {
+    const { fromGts } = await import('./from-gts.js');
+    let outDir: string | null = null;
+    const inputs: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--out') outDir = rest[++i];
+      else inputs.push(rest[i]);
+    }
+    let failed = 0;
+    for (const input of inputs) {
+      const file = resolve(input);
+      const name = relative(process.cwd(), file);
+      const r = fromGts(readFileSync(file, 'utf8'), file);
+      const dest = (outDir ? join(resolve(outDir), file.split('/').pop()!) : file).replace(/\.(gts|gjs)$/, '.gx');
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, r.source);
+      const check = compile(r.source, { filename: dest });
+      const errors = check.diagnostics.filter((d) => d.severity === 'error').length;
+      if (errors) failed++;
+      process.stderr.write(`${name} → ${relative(process.cwd(), dest)}: ${errors} error${errors === 1 ? '' : 's'}, ${check.diagnostics.length - errors} warning${check.diagnostics.length - errors === 1 ? '' : 's'}\n`);
+      for (const n of [...new Set(r.notes)]) process.stderr.write(`  - ${n}\n`);
+    }
+    if (inputs.length) process.stderr.write('Next: `gx check` the result, `gx fix` what it can, and finish the rest by hand.\n');
+    return failed ? 1 : 0;
   }
   if (command === 'fmt') {
     const check = rest.includes('--check');
@@ -165,4 +192,4 @@ function main(argv: string[]): number {
   return errors ? 1 : 0;
 }
 
-process.exitCode = main(process.argv.slice(2));
+main(process.argv.slice(2)).then((code) => (process.exitCode = code));

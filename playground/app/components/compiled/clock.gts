@@ -4,7 +4,7 @@ import { effect as __effect } from '@emberscript/runtime';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
 
-interface ClockSignature {
+export interface ClockSignature {
   Args: {};
 }
 

@@ -1,9 +1,7 @@
 /**
  * Low-level scanning helpers that understand just enough JavaScript lexical
- * structure (strings, template literals, comments, brackets) to find where a
- * piece of embedded code ends. Regular expression literals are not
- * recognised; a regex containing an unbalanced bracket or quote will confuse
- * the scanner.
+ * structure (strings, template literals, comments, regular expressions,
+ * brackets) to find where a piece of embedded code ends.
  */
 
 export class ParseError extends Error {
@@ -79,6 +77,53 @@ export function skipComment(src: string, i: number): number {
   return i;
 }
 
+const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'void', 'yield', 'await', 'delete', 'new', 'throw', 'instanceof']);
+
+/**
+ * True if the `/` at `i` starts a regular expression rather than a division:
+ * it follows an operator, an opening bracket, a comma or a keyword. Directly
+ * after `{` it's a `{/if}` close tag, not a regex.
+ */
+function isRegexStart(src: string, i: number): boolean {
+  if (src[i - 1] === '{' || src[i - 1] === '<') return false;
+  let k = i - 1;
+  while (k >= 0 && /\s/.test(src[k])) k--;
+  if (k < 0) return true;
+  const c = src[k];
+  if ('(,=:[!&|?;+-*%~^{'.includes(c)) return true;
+  if (isIdentChar(c)) {
+    let w = k;
+    while (w > 0 && isIdentChar(src[w - 1])) w--;
+    return REGEX_AFTER_WORD.has(src.slice(w, k + 1));
+  }
+  return false;
+}
+
+/** If a regular expression literal starts at `i`, returns the index after it (and its flags); otherwise `i`. */
+export function skipRegex(src: string, i: number): number {
+  if (src[i] !== '/' || src[i + 1] === '/' || src[i + 1] === '*' || !isRegexStart(src, i)) return i;
+  let j = i + 1;
+  let inClass = false;
+  while (j < src.length) {
+    const ch = src[j];
+    if (ch === '\\') {
+      j += 2;
+      continue;
+    }
+    if (ch === '\n') return i;
+    if (inClass) {
+      if (ch === ']') inClass = false;
+    } else if (ch === '[') inClass = true;
+    else if (ch === '/') {
+      j++;
+      while (j < src.length && /[a-z]/.test(src[j])) j++;
+      return j;
+    }
+    j++;
+  }
+  return i;
+}
+
 /**
  * Skips one "atom" of code at `i`: a string, template, comment or a single
  * character. Returns the index after it.
@@ -90,6 +135,8 @@ export function skipAtom(src: string, i: number): number {
   if (ch === '/') {
     const j = skipComment(src, i);
     if (j !== i) return j;
+    const r = skipRegex(src, i);
+    if (r !== i) return r;
   }
   return i + 1;
 }
@@ -270,6 +317,11 @@ export function codeMask(text: string): boolean[] {
           j = k;
           continue;
         }
+        const r = skipRegex(text, j);
+        if (r !== j) {
+          j = r;
+          continue;
+        }
       }
       mask[j] = true;
       j++;
@@ -317,6 +369,11 @@ export function findWalrus(text: string): number[] {
         const k = skipComment(text, j);
         if (k !== j) {
           j = k;
+          continue;
+        }
+        const r = skipRegex(text, j);
+        if (r !== j) {
+          j = r;
           continue;
         }
       }

@@ -14,7 +14,7 @@ type User = { id: string; name: string; email: string; role: string }
 
 type Post = { id: string; title: string; body: string }
 
-interface ProfileSignature {
+export interface ProfileSignature {
   Args: {};
 }
 

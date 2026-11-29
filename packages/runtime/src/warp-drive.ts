@@ -9,7 +9,7 @@ import { getOwner } from '@ember/owner';
 import { getRequestState } from '@warp-drive/core/reactive';
 import { recordIdentifierFor } from '@warp-drive/core';
 import { createRecord, deleteRecord, updateRecord } from '@warp-drive/utilities/json-api';
-import { hold, isBlocked, type AsyncState, type Transaction } from './index.js';
+import { hold, isBlocked, settledStates, type AsyncState, type Transaction } from './index.js';
 
 type AnyStore = {
   request(req: unknown): Promise<unknown> & object;
@@ -38,7 +38,10 @@ export function request(store: AnyStore, version: number, req: Record<string, an
 /** The reactive state of a store request. */
 export function requestState(q: unknown): AsyncState {
   if (isBlocked(q)) return q.__blocked;
-  return getRequestState(q as never) as unknown as AsyncState;
+  const state = getRequestState(q as never) as unknown as AsyncState;
+  // Reactive: reads of isPending stay current for actions checking it.
+  if (q && typeof q === 'object') settledStates.set(q, state);
+  return state;
 }
 
 /** `guess record.field := value`: patches the record in the store's cache, undone if the action fails. */

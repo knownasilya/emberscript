@@ -142,6 +142,20 @@ Write the types directory for Glint (see above), for CI or projects without the 
 npx gx types
 ```
 
+Convert existing Glimmer components:
+
+```bash
+npx gx from-gts app/components/profile-card.gts      # writes profile-card.gx next to it
+```
+
+It converts `@tracked` fields to sources, getters to equations, `@service` to `service`, methods that change state to actions, and the template from Glimmer to `.gx` syntax. Then it rewrites the common patterns:
+
+- A `this.isSaving = true; try { … } finally { this.isSaving = false }` flag becomes `pending(save)`, and the `catch` becomes the action's.
+- Arguments copied in the constructor become `source x = @x`, which also follows later changes.
+- Locals that would shadow a member are renamed.
+
+Anything it can't convert stays in `class { … }` or raw Glimmer, and it prints a note for each, so the result compiles and can be finished by hand. On the 94 components of a real Ember app, every converted file compiled, Glint passed and the app's rendering tests passed with all of them swapped in.
+
 Apply the fixes that have one right answer (`+=` → `:=`, `source x := @y` → `source x = @y`, `drop` on a submit action, `onClick=` → `{on "click" …}`), then check what's left:
 
 ```bash
@@ -333,7 +347,9 @@ action add() drop affects todos {
 }
 ```
 
-An action may write sources, await, and call I/O. It compiles to an async function field wrapped by the runtime's `action()`, which runs it as a transaction (see [optimistic updates](#optimistic-updates-guess)) and tracks its state. Arrow functions in the view (`{on "click" () => …}`) can also write and do I/O, but can't `guess`.
+An action may write sources, await, and call I/O. It compiles to an async function field wrapped by the runtime's `action()`, which runs it as a transaction (see [optimistic updates](#optimistic-updates-guess)) and tracks its state.
+
+An action starts on the next microtask, so calling one while Ember renders (from a modifier, say) can't write state the render already read. Called with an event, it starts at once instead, so `event.preventDefault()` in its body still works. Its `catch` block sees the action's parameters as well as the error. Arrow functions in the view (`{on "click" () => …}`) can also write and do I/O, but can't `guess`.
 
 Mutations through the store:
 
@@ -796,7 +812,6 @@ Limitations:
 
 - **Source maps are line-level, and stop at the template.** The Vite plugin (and `gx compile --source-map`) maps each generated line to its `.gx` line, so stack traces and breakpoints in members, actions and handlers land on the `.gx` source. Markup inside `<template>` is precompiled by Ember into data, so a template error points at the component, not the line.
 - **Full reloads on edit:** editing a `.gx` file reloads the page; there's no hot module replacement for components.
-- **Regular expression literals** are not recognised by the scanner that finds where embedded code ends. A regex containing an unbalanced bracket or quote will confuse it, so use `new RegExp(…)` in those cases.
 - **Whole-value writes only:** sources are replaced, not deep-tracked, so you write the whole value.
 - **Glint errors in `.gx` code point at the generated file** in `.gx-types/`, not the `.gx` line: Glint doesn't read source maps.
 

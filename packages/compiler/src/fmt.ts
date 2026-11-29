@@ -14,6 +14,7 @@
  * original is kept and `changed` is false with a reason.
  */
 import { compile } from './compile.js';
+import { skipRegex } from './scan.js';
 
 const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 const RAW_TEXT = new Set(['style', 'pre', 'textarea', 'script']);
@@ -181,6 +182,13 @@ function classify(src: string, lines: string[]): LineKind[] {
       const inCode = !inTemplate || expr !== null;
       if (inCode) {
         const st = expr ? expr.stack : stack;
+        if (ch === '/' && next !== '/' && next !== '*') {
+          const r = skipRegex(line, i);
+          if (r !== i) {
+            i = r;
+            continue;
+          }
+        }
         if (ch === '/' && next === '/') break;
         if (ch === '/' && next === '*') {
           blockComment = true;

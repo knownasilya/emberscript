@@ -7,7 +7,7 @@ import type RouterService from '@ember/routing/router-service';
 
 import { LinkTo } from '@ember/routing';
 
-interface DemoSignature {
+export interface DemoSignature {
   Args: {};
 }
 

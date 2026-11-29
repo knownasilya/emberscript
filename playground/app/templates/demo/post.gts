@@ -17,7 +17,7 @@ type Post = { id: string; title: string; body: string; author: string }
 
 type User = { id: string; name: string }
 
-interface PostPageSignature {
+export interface PostPageSignature {
   Args: { model: { post_id: string } };
 }
 

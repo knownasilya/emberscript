@@ -16,7 +16,7 @@ const sendFeedback = createAsyncLogic({
   },
 });
 
-interface FeedbackSignature {
+export interface FeedbackSignature {
   Args: {};
 }
 

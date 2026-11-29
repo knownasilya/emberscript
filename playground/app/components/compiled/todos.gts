@@ -12,7 +12,7 @@ import { query } from '@warp-drive/utilities/json-api';
 
 type Todo = { id: string; title: string; done: boolean }
 
-interface TodosSignature {
+export interface TodosSignature {
   Args: {};
 }
 
@@ -53,8 +53,7 @@ export default class Todos extends Component<TodosSignature> {
     return __actionFailure(this, "add") ?? __actionFailure(this, "toggle") ?? __actionFailure(this, "remove");
   }
 
-  add = __action(this, "add", async (__t: Transaction) => {
-    __t.onCommit(() => { this.__refresh_todos(); });
+  add = __action(this, "add", async (__t: Transaction) => { __t.onCommit(() => { this.__refresh_todos(); });
       const title = this.draft.trim()
       if (!title) return
       __t.source(this, "draft", '')
@@ -68,8 +67,7 @@ export default class Todos extends Component<TodosSignature> {
       await __t.step(__save(this.store, todo, { done: todo.done }))
     });
 
-  remove = __action(this, "remove", async (__t: Transaction, todo: Todo) => {
-    __t.onCommit(() => { this.__refresh_todos(); });
+  remove = __action(this, "remove", async (__t: Transaction, todo: Todo) => { __t.onCommit(() => { this.__refresh_todos(); });
       __t.binding(this, "todos", () => this.__todos_q, this.todos.filter((t) => t.id !== todo.id))
       await __t.step(__destroy(this.store, todo))
     }, () => [this.__todos_q]);

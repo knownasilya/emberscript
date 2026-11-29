@@ -69,7 +69,7 @@ class Form extends Component<FormSignature> {
   </template>
 }
 
-interface ShowcaseSignature {
+export interface ShowcaseSignature {
   Args: {};
 }
 
@@ -93,9 +93,7 @@ export default class Showcase extends Component<ShowcaseSignature> {
 
   __e2 = (i: any) => i + 1;
 
-  __e3 = (name: any) => shout(name);
-
-  get __e4() {
+  get __e3() {
     return this.counts.apples + this.counts.pears;
   }
 
@@ -103,14 +101,14 @@ export default class Showcase extends Component<ShowcaseSignature> {
     <div class="showcase">
       <List @items={{this.__e1}}>
         <:header>People</:header>
-        <:default as |name i|>{{this.__e2 i}}. {{this.__e3 name}}</:default>
+        <:default as |name i|>{{this.__e2 i}}. {{shout name}}</:default>
         <:empty>Nobody yet</:empty>
       </List>
 
       {{#each-in this.counts as |fruit n|}}
         <p>{{fruit}}: {{n}}</p>
       {{/each-in}}
-      {{#let this.__e4 as |total|}}
+      {{#let this.__e3 as |total|}}
         <p>Total fruit: {{total}}</p>
       {{/let}}
 

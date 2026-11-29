@@ -9,7 +9,7 @@ type Status = 'draft' | 'sending' | 'sent' | 'failed';
 
 type Plan = 'free' | 'team' | 'enterprise';
 
-interface SignupFormSignature {
+export interface SignupFormSignature {
   Args: {};
 }
 

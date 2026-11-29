@@ -14,7 +14,7 @@ import { LinkTo } from '@ember/routing';
 
 type Post = { id: string; title: string }
 
-interface PostsSignature {
+export interface PostsSignature {
   Args: {};
 }
 

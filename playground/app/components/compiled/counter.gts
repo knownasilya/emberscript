@@ -3,7 +3,7 @@ import { tracked, cached } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
 
-interface CounterSignature {
+export interface CounterSignature {
   Args: {};
 }
 

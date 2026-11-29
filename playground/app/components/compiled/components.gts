@@ -43,7 +43,7 @@ function describe(area: number): string {
   return area > 20 ? 'roomy' : area > 8 ? 'cozy' : 'snug';
 }
 
-interface AppSignature {
+export interface AppSignature {
   Args: {};
 }
 
@@ -60,15 +60,11 @@ export default class App extends Component<AppSignature> {
 
   __e2 = (n: number) => { this.height = n };
 
-  get __e3() {
-    return describe(this.area);
-  }
-
   <template>
     <Card @title="Rectangle">
       <p>Width <Stepper @value={{this.width}} @onChange={{this.__e1}} /></p>
       <p>Height <Stepper @value={{this.height}} @onChange={{this.__e2}} /></p>
-      <p>Area: {{this.area}} ({{this.__e3}})</p>
+      <p>Area: {{this.area}} ({{describe this.area}})</p>
     </Card>
   </template>
 }
