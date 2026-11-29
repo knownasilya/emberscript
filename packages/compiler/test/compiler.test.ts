@@ -272,7 +272,7 @@ describe('code generation (.gts)', () => {
   it('passes loop locals to helpers and keeps each/else', () => {
     const code = gts(comp(`  source xs := [{ id: 1, n: 'a' }]\n<ul>{#each xs key="id" as |x|}<li class={x.n === 'a' ? 'on' : ''}>{x.n}</li>{else}<li>none</li>{/each}</ul>`));
     expect(code).toContain('{{#each this.xs key="id" as |x|}}<li class={{this.__e1 x}}>{{x.n}}</li>{{else}}<li>none</li>{{/each}}');
-    expect(code).toContain("__e1 = (x: any) => x.n === 'a' ? 'on' : '';");
+    expect(code).toContain("__e1 = (x: (NonNullable<App['xs']> extends Iterable<infer U> ? U : any)) => x.n === 'a' ? 'on' : '';");
   });
 
   it('uses JavaScript truthiness for if and unless', () => {
@@ -570,6 +570,45 @@ describe('footgun warnings', () => {
     expect(warns(comp('  action save(f: FormData) drop {}\n<form {on "submit" save} />'))).toEqual([]);
   });
   it('EFFECT_WRITES_DEP', () => expect(warns(comp('  source n := 0\n  effect (n) { n := n + 1 }\n<p />'))).toEqual(['EFFECT_WRITES_DEP']));
+});
+
+describe('bind, await, match and affects', () => {
+  const app = (members: string, view: string) => `type S = 'a' | 'b'\nexport default component App() {\n${members}\n  <template>${view}</template>\n}\n`;
+  it('{bind} picks the property and event for the element', () => {
+    const out = gts(app('  source t := ""\n  source c := false\n  source n := 1\n  source r := "x"\n  source p := "a"', '<input {bind t} /><input type="checkbox" {bind c} /><input type="number" {bind n} /><input type="radio" value="x" {bind r} /><select {bind p}><option value="a">A</option></select>'));
+    expect(out).toContain('value={{this.t}} {{on "input"');
+    expect(out).toContain('(__e.target as HTMLInputElement).value }');
+    expect(out).toContain('checked={{this.c}} {{on "change"');
+    expect(out).toContain('.valueAsNumber');
+    expect(out).toContain('this.r === "x"');
+    expect(out).toMatch(/<select \{\{setValue this\.p\}\} \{\{on "change"/);
+  });
+  it('{bind} writes like any handler: only sources', () => {
+    expect(codes(app('  x = 1', '<input {bind x} />'))).toContain('WRITE_TO_NON_SOURCE');
+    expect(codes(app('  source x := ""', '<input value="a" {bind x} />'))).toContain('BIND_CONFLICT');
+    expect(codes(app('  source x := ""', '<input type="radio" {bind x} />'))).toContain('BIND_RADIO');
+  });
+  it('{#await} is {#loading} inside {#errored}', () => {
+    const src = app('  u = await fetch("/u")', '{#await}<p>{u.status}</p>{else loading}<p>…</p>{else error as |e|}<p>{e.message}</p>{/await}');
+    expect(codes(src)).toEqual([]);
+    const out = gts(src);
+    expect(out).toMatch(/\{\{#if this\.__error\d+\}\}\{\{#let this\.__error\d+ as \|e\|\}\}<p>\{\{e\.message\}\}<\/p>\{\{\/let\}\}\{\{else\}\}\{\{#if this\.__pending\d+\}\}<p>…<\/p>\{\{else\}\}/);
+    // Without {else error}, failures still need handling.
+    expect(codes(app('  u = await fetch("/u")', '{#await}<p>{u.status}</p>{/await}'))).toContain('UNHANDLED_FAILURE');
+  });
+  it('{#match} lowers to if/else-if and checks exhaustiveness', () => {
+    const out = gts(app('  source s: S := "a"', '{#match s}{when "a"}A{when "b"}B{/match}'));
+    expect(out).toContain('{{#if this.__e');
+    expect(out).toContain('const __missingCase: never = __v;');
+    expect(gts(app('  source s: S := "a"', '{#match s}{when "a"}A{else}other{/match}'))).not.toContain('__missingCase');
+    expect(codes(app('  source s: S := "a"', '{#match s}<p />{when "a"}A{/match}'))).toContain('MATCH_SYNTAX');
+  });
+  it('affects refreshes loaded values when the action succeeds', () => {
+    const out = gts(app('  u = await fetch("/u") catch => null\n  action go() drop affects u {\n    await fetch("/x")\n  } catch {}', '<button {on "click" () => go()} />'));
+    expect(out).toContain('__t.onCommit(() => { this.__refresh_u(); });');
+    expect(out).toContain('"drop"');
+    expect(codes(app('  source u := 1\n  action go() affects u {}', '<p />'))).toContain('AFFECTS_TARGET');
+  });
 });
 
 describe('cells and resources', () => {

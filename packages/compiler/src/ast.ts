@@ -112,6 +112,8 @@ export interface ActionMember {
   body: Src;
   /** How overlapping runs are handled: `drop`, `restartable`, `enqueue` or `keepLatest` (default: run them all). */
   policy: 'drop' | 'restartable' | 'enqueue' | 'keepLatest' | null;
+  /** `affects users, posts`: loaded values to refresh when the action succeeds. */
+  affects: { name: string; span: Span }[];
   /** `action f() { … } catch (e) { … }`: handles the action's failure. */
   catchParam: string | null;
   catchBody: Src | null;
@@ -224,7 +226,9 @@ export interface Attr {
  */
 export type Modifier =
   | { name: 'on'; event: string; handler: Src; span: Span }
-  | { name: 'raw'; text: Src; span: Span };
+  | { name: 'raw'; text: Src; span: Span }
+  /** From `{bind x}` on a `<select>`: sets its value once its options exist. */
+  | { name: 'setValue'; value: Src; span: Span };
 
 export interface ElementNode {
   kind: 'element';
@@ -266,9 +270,17 @@ export interface OutletNode {
 }
 
 /** `{#if}` / `{#unless}` with `{else if}` and `{else}` branches. */
+export interface IfBranch {
+  cond: Src | null;
+  negate: boolean;
+  body: MarkupNode[];
+}
+
 export interface IfNode {
   kind: 'if';
-  branches: { cond: Src | null; negate: boolean; body: MarkupNode[] }[];
+  branches: IfBranch[];
+  /** From `{#match subject}` without `{else}`: checked for exhaustiveness. */
+  match?: { subject: Src; cases: Src[] };
   span: Span;
 }
 

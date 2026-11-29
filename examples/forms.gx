@@ -1,0 +1,63 @@
+// Forms with {bind}, and {#match} on a union.
+//
+// `{bind x}` is two-way binding to a source: it sets the property and adds
+// the listener that fit the element (value/input for text, checked/change
+// for checkboxes and radios, valueAsNumber for numbers, and a modifier for
+// <select>, whose value can only be set once its options exist).
+
+type Status = 'draft' | 'sending' | 'sent' | 'failed'
+type Plan = 'free' | 'team' | 'enterprise'
+
+export default component SignupForm() {
+  source name := ''
+  source seats := 3
+  source plan: Plan := 'team'
+  source billing := 'monthly'
+  source notes := ''
+  source agree := false
+  source status: Status := 'draft'
+
+  price = plan === 'free' ? 0 : (plan === 'team' ? 8 : 20) * seats * (billing === 'yearly' ? 10 : 1)
+  canSend = name.trim() !== '' && agree && status !== 'sending'
+
+  action send() drop {
+    status := 'sending'
+    await sleep(600)
+    if (name.toLowerCase() === 'fail') throw new Error('Refused')
+    status := 'sent'
+  } catch {
+    status := 'failed'
+  }
+
+  <template>
+    <form class="signup" {on "submit" (e: Event) => { e.preventDefault(); send() }}>
+      <label>Name <input name="name" {bind name} /></label>
+      <label>Seats <input type="number" min="1" {bind seats} /></label>
+      <label>
+        Plan
+        <select {bind plan}>
+          <option value="free">Free</option>
+          <option value="team">Team</option>
+          <option value="enterprise">Enterprise</option>
+        </select>
+      </label>
+      <fieldset>
+        <label><input type="radio" name="billing" value="monthly" {bind billing} /> Monthly</label>
+        <label><input type="radio" name="billing" value="yearly" {bind billing} /> Yearly (2 months free)</label>
+      </fieldset>
+      <label>Notes <textarea {bind notes}></textarea></label>
+      <label><input type="checkbox" {bind agree} /> I agree to the terms</label>
+
+      <p class="price">{plan} · {seats} seats · {billing}: ${price}</p>
+      <button type="submit" disabled={!canSend}>Sign up</button>
+
+      {!-- Every Status needs a case: drop one and Glint reports it. --}
+      {#match status}
+        {when 'draft'}<p class="muted">Fill in the form.</p>
+        {when 'sending'}<p class="muted">Sending…</p>
+        {when 'sent'}<p class="ok">Welcome aboard, {name}!</p>
+        {when 'failed'}<p class="error">That didn't work. Try another name.</p>
+      {/match}
+    </form>
+  </template>
+}

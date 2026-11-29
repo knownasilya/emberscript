@@ -13,14 +13,14 @@ export default component Todos() {
   remaining = todos.filter((t) => !t.done).length
   saveError = failure(add) ?? failure(toggle) ?? failure(remove)
 
-  action add() {
+  // `affects todos` re-requests the list once the action succeeds.
+  action add() affects todos {
     const title = draft.trim()
     if (!title) return
     guess draft := ''
     // Shown until the new list arrives from the server.
     guess todos := [...todos, { id: `new-${Date.now()}`, title, done: false }]
     await create('todo', { title, done: false })
-    refresh(todos)
   }
 
   action toggle(todo: Todo) {
@@ -28,46 +28,43 @@ export default component Todos() {
     await save(todo, { done: todo.done })
   }
 
-  action remove(todo: Todo) {
+  action remove(todo: Todo) affects todos {
     guess todos := todos.filter((t) => t.id !== todo.id)
     await destroy(todo)
-    refresh(todos)
   }
 
   <template>
     <section class="todos">
       <form {on "submit" (e: Event) => { e.preventDefault(); add() }}>
-        <input placeholder="What needs doing?" value={draft} {on "input" (e: Event) => { draft := (e.target as HTMLInputElement).value }} />
+        <input placeholder="What needs doing?" {bind draft} />
         <button type="submit" disabled={pending(add)}>{pending(add) ? 'Adding…' : 'Add'}</button>
       </form>
       <label class="muted">
-        <input type="checkbox" checked={showDone} {on "change" () => { showDone := !showDone }} />
+        <input type="checkbox" {bind showDone} />
         Show finished
       </label>
       {#if saveError}
         <p class="error">Couldn't save, so the change was undone. {saveError.message}</p>
       {/if}
-      {#errored}
-        {#loading}
-          <ul>
-            {#each visible key="id" as |todo|}
-              <li class="todo {todo.done ? 'done' : ''}">
-                <input type="checkbox" checked={todo.done} disabled={todo.id.startsWith('new-')} {on "change" () => toggle(todo)} />
-                <span>{todo.title}</span>
-                <button class="link" title="Delete" disabled={todo.id.startsWith('new-')} {on "click" () => remove(todo)}>✕</button>
-              </li>
-            {else}
-              <li class="muted">Nothing to do.</li>
-            {/each}
-          </ul>
-          <p class="muted">{remaining} left</p>
-        {else}
-          <p class="muted">Loading todos…</p>
-        {/loading}
-      {else as |e|}
+      {#await}
+        <ul>
+          {#each visible key="id" as |todo|}
+            <li class="todo {todo.done ? 'done' : ''}">
+              <input type="checkbox" checked={todo.done} disabled={todo.id.startsWith('new-')} {on "change" () => toggle(todo)} />
+              <span>{todo.title}</span>
+              <button class="link" title="Delete" disabled={todo.id.startsWith('new-')} {on "click" () => remove(todo)}>✕</button>
+            </li>
+          {else}
+            <li class="muted">Nothing to do.</li>
+          {/each}
+        </ul>
+        <p class="muted">{remaining} left</p>
+      {else loading}
+        <p class="muted">Loading todos…</p>
+      {else error as |e|}
         <p class="error">{e.message}</p>
         <button {on "click" () => refresh(todos)}>Retry</button>
-      {/errored}
+      {/await}
     </section>
   </template>
 }

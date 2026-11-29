@@ -32,7 +32,8 @@
     "@warp-drive/core": ">=5.9.0",
     "@warp-drive/utilities": ">=5.9.0",
     "ember-source": ">=7.0.0",
-    "xstate": ">=6.0.0-beta.6"
+    "xstate": ">=6.0.0-beta.6",
+    "@glint/template": "*"
   },
   "devDependencies": {
     "typescript": "^5.9.0",
@@ -58,6 +59,9 @@
       "optional": true
     },
     "@warp-drive/utilities": {
+      "optional": true
+    },
+    "@glint/template": {
       "optional": true
     }
   }

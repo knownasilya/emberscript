@@ -41,7 +41,7 @@ export default class Posts extends Component<PostsSignature> {
     this.__posts_v++;
   };
 
-  __e1 = (post: any) => __urlFor(this.router, 'demo.post', post.id);
+  __e1 = (post: (NonNullable<Posts['posts']> extends Iterable<infer U> ? U : any)) => __urlFor(this.router, 'demo.post', post.id);
 
   get __pending2(): boolean {
     return __anyPending(this.__posts_s);

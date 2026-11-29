@@ -94,33 +94,29 @@ export default component EditProfileChurch(@church: Church | null, @profile: Pro
           <div class="panel p-5">
             <ChurchSummary @church={@church} @link={true}>
               <:actions>
-                {#errored}
-                  {#loading}
-                    {#if canChangeChurch}
-                      <Button
-                        @variant="outline"
-                        @size="sm"
-                        {on "click" () => { churchQuery := ''; selectedChurchId := null; isChangingChurch := true }}
-                      >
-                        Change church
-                      </Button>
-                    {/if}
-                  {/loading}
-                {/errored}
+                {#await}
+                  {#if canChangeChurch}
+                    <Button
+                      @variant="outline"
+                      @size="sm"
+                      {on "click" () => { churchQuery := ''; selectedChurchId := null; isChangingChurch := true }}
+                    >
+                      Change church
+                    </Button>
+                  {/if}
+                {/await}
               </:actions>
             </ChurchSummary>
           </div>
 
-          {#errored}
-            {#loading}
-              {#if canChangeChurch}
-                <p class="mt-3 text-sm text-ink-muted">
-                  Your patriarch's church was set when he invited you. If you attend
-                  a different church, change it here.
-                </p>
-              {/if}
-            {/loading}
-          {/errored}
+          {#await}
+            {#if canChangeChurch}
+              <p class="mt-3 text-sm text-ink-muted">
+                Your patriarch's church was set when he invited you. If you attend
+                a different church, change it here.
+              </p>
+            {/if}
+          {/await}
         </Card>
 
         <HomeLocation @currentUserId={@currentUserId} @churchName={@church.name} />
@@ -186,42 +182,38 @@ export default component EditProfileChurch(@church: Church | null, @profile: Pro
           id="church-search"
           type="search"
           placeholder="Name, denomination, county or state"
-          value={churchQuery}
-          {on "input" (e: Event) => { churchQuery := (e.target as HTMLInputElement).value }}
+          {bind churchQuery}
         />
       </Field>
 
       <div class="mt-4 max-h-80 space-y-1.5 overflow-y-auto" role="radiogroup" aria-label="Churches">
-        {#errored}
-          {#loading}
-            {#each filteredChurches as |church|}
-              <label
-                class="flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition-colors
-                  {selectedChurchId === church.id ? 'border-brand bg-brand-soft' : 'border-line hover:bg-surface-sunken'}"
-              >
-                <input
-                  type="radio"
-                  name="new-church"
-                  value={church.id}
-                  checked={selectedChurchId === church.id}
-                  {on "change" () => { selectedChurchId := church.id }}
-                />
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate font-semibold">{church.name}</span>
-                  <span class="block text-sm text-ink-muted">
-                    {church.denomination}{#if church.state} · {#if church.county}{church.county}, {/if}{church.state}{/if}
-                  </span>
+        {#await}
+          {#each filteredChurches as |church|}
+            <label
+              class="flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition-colors
+                {selectedChurchId === church.id ? 'border-brand bg-brand-soft' : 'border-line hover:bg-surface-sunken'}"
+            >
+              <input
+                type="radio"
+                name="new-church"
+                value={church.id}
+                {bind selectedChurchId}
+              />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate font-semibold">{church.name}</span>
+                <span class="block text-sm text-ink-muted">
+                  {church.denomination}{#if church.state} · {#if church.county}{church.county}, {/if}{church.state}{/if}
                 </span>
-              </label>
-            {else}
-              <p class="py-6 text-center text-sm text-ink-muted">
-                {churchQuery ? 'No church matches that search.' : 'No other churches are in the directory yet.'}
-              </p>
-            {/each}
+              </span>
+            </label>
           {else}
-            <p class="py-6 text-center text-sm text-ink-muted">Searching…</p>
-          {/loading}
-        {/errored}
+            <p class="py-6 text-center text-sm text-ink-muted">
+              {churchQuery ? 'No church matches that search.' : 'No other churches are in the directory yet.'}
+            </p>
+          {/each}
+        {else loading}
+          <p class="py-6 text-center text-sm text-ink-muted">Searching…</p>
+        {/await}
       </div>
 
       <Alert @tone="warning" class="mt-4">

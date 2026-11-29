@@ -9,6 +9,8 @@
 import { getOwner, setOwner } from '@ember/owner';
 import { associateDestroyableChild, destroy, isDestroying, registerDestructor } from '@ember/destroyable';
 import { trackedMap, trackedObject } from '@ember/reactive/collections';
+import { capabilities, setModifierManager } from '@ember/modifier';
+import type { ModifierLike } from '@glint/template';
 import { createCache, getValue } from '@glimmer/tracking/primitives/cache';
 
 /** The state of an `await` equation, shaped like WarpDrive's request and promise states. */
@@ -282,7 +284,15 @@ export class Transaction {
     this.#undo.push(undo);
   }
 
+  #commit: (() => void)[] = [];
+
+  /** Runs `fn` if the action succeeds (`affects x` refreshes `x` this way). */
+  onCommit(fn: () => void): void {
+    this.#commit.push(fn);
+  }
+
   async commit(): Promise<void> {
+    for (const fn of this.#commit) fn();
     await Promise.all(this.#settle.map((s) => s()));
   }
 
@@ -290,6 +300,7 @@ export class Transaction {
     for (const undo of this.#undo.reverse()) undo();
     this.#undo = [];
     this.#settle = [];
+    this.#commit = [];
   }
 }
 
@@ -599,4 +610,31 @@ export function use<R extends Resource<any>>(
     map.set(key, instance);
   }
   return instance.__run() as ReturnType<R['__run']>;
+}
+
+// ---------------------------------------------------------------------------
+// `{bind x}` on a <select>
+
+/**
+ * Sets a `<select>`'s value. A modifier runs after the element's children
+ * are rendered, so the matching `<option>` exists; an attribute would be set
+ * before it does and select nothing.
+ */
+export const setValue = setModifierManager(
+  () => ({
+    capabilities: capabilities('3.22'),
+    createModifier: (): { el: Element | null } => ({ el: null }),
+    installModifier: (state: { el: Element | null }, element: Element, args: { positional: unknown[] }) => {
+      // Updates aren't given the element, so keep it.
+      state.el = element;
+      write(element, args.positional[0]);
+    },
+    updateModifier: (state: { el: Element | null }, args: { positional: unknown[] }) => write(state.el!, args.positional[0]),
+    destroyModifier: () => {},
+  }),
+  class SetValue {},
+) as unknown as ModifierLike<{ Element: HTMLSelectElement; Args: { Positional: [unknown] } }>;
+
+function write(element: Element, value: unknown) {
+  (element as HTMLSelectElement).value = value == null ? '' : String(value);
 }

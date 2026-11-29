@@ -35,17 +35,15 @@ export default component Profile(@userId: string, @onClose?: () => void) {
   }
 
   <template>
-    {#errored}
-      {#loading}
-        <h2>{title}</h2>
-        <input value={name} {on "input" (e: Event) => { name := (e.target as HTMLInputElement).value }} />
-        <Button @loading={pending(save)} {on "click" () => save()}>Save</Button>
-      {else}
-        <p>Loading…</p>
-      {/loading}
-    {else as |error|}
+    {#await}
+      <h2>{title}</h2>
+      <input {bind name} />
+      <Button @loading={pending(save)} {on "click" () => save()}>Save</Button>
+    {else loading}
+      <p>Loading…</p>
+    {else error as |error|}
       <p>{error.message}</p>
-    {/errored}
+    {/await}
   </template>
 }
 ```
@@ -59,7 +57,7 @@ Members come before the `<template>`, which is last.
 - **Arguments are read-only.** Call a callback argument, or use `source x = @x` for a local copy that follows it. `source x := @x` copies once and goes stale (`ARG_COPY`).
 - **I/O only in actions, handlers, effects, or as the whole right side of `x = await …`.** No service calls, `fetch` or timers in equations or the template.
 - **`await` is the whole right-hand side.** `user = await …` then `name = user.name`.
-- **Loaded data needs boundaries.** Wrap reads of an `await` value in `{#loading}`, and in `{#errored}` unless it has `catch => fallback`.
+- **Loaded data needs boundaries.** Wrap reads of an `await` value in `{#await} … {else loading} … {else error as |e|} … {/await}` (or `{#loading}`/`{#errored}` separately); `catch => fallback` on the `await` removes the need for the error part.
 - **Events use `{on "click" f}`**, never `onClick=`.
 - **Show failures.** An action that awaits needs `catch (e) { … }` or a `failure(action)` read in the template.
 - **Forms:** `{on "submit" save}` passes `FormData` and prevents the default; give the action `drop`.
@@ -72,7 +70,9 @@ Members come before the `<template>`, which is last.
 | state that starts from an argument and follows it | `source x = @arg` |
 | a value computed from others | `x = expr` |
 | server data | `x = await service.call(…)` or `x = await request(findRecord(…))` |
-| a click, submit or other mutation | `action name() { … }` |
+| a click, submit or other mutation | `action name() { … }`; add `affects list` to re-request data it changed |
+| a form field | `<input {bind x} />` (also checkboxes, radios with `value`, numbers, `<select>`, `<textarea>`) |
+| a view per state of a union | `{#match status}{when "a"}…{when "b"}…{/match}`: without `{else}`, a missing case fails Glint |
 | an instant UI update, rolled back on failure | `guess x := …` inside an action |
 | search-as-you-type | `action search(q) restartable { await sleep(250); … signal … }` or `debounced(q, 250)` |
 | multi-step flows (wizards, dialogs with states) | `machine m = { … }` (XState) |
@@ -83,7 +83,7 @@ Members come before the `<template>`, which is last.
 
 ## Template syntax
 
-Glimmer with single braces and JavaScript expressions: `{expr}`, `class="a {b ? 'x' : ''}"`, `{#if a}…{else if b}…{else}…{/if}`, `{#unless}`, `{#each list key="id" as |item i|}…{else}…{/each}`, `{#each-in obj as |k v|}`, `{#let a as |x|}`, `{#in-element el}`, `{yield v to="name"}`, `{#if hasBlock("name")}`, `<:named as |x|>`, `<Comp as |c|>`, `<c.Part />`, `{outlet}`, `{!-- comment --}`, `\{` for a literal brace. `@`-attributes on a component are arguments; the rest go to its `...attributes` element.
+Glimmer with single braces and JavaScript expressions: `{expr}`, `{bind x}`, `{#await}…{else loading}…{else error as |e|}…{/await}`, `{#match x}{when "a"}…{else}…{/match}`, `class="a {b ? 'x' : ''}"`, `{#if a}…{else if b}…{else}…{/if}`, `{#unless}`, `{#each list key="id" as |item i|}…{else}…{/each}`, `{#each-in obj as |k v|}`, `{#let a as |x|}`, `{#in-element el}`, `{yield v to="name"}`, `{#if hasBlock("name")}`, `<:named as |x|>`, `<Comp as |c|>`, `<c.Part />`, `{outlet}`, `{!-- comment --}`, `\{` for a literal brace. `@`-attributes on a component are arguments; the rest go to its `...attributes` element.
 
 ## Further reading
 

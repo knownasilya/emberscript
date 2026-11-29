@@ -102,6 +102,15 @@ export const CODES: Record<string, CodeInfo> = {
   },
   RESOURCE_TEMPLATE: { title: 'A resource has no template', why: 'A resource computes a value with a lifetime; rendering belongs in a component that `use`s it.' },
   USE_ARGS: { title: '`use(Resource, { …args })`', why: '`use` takes the resource and, optionally, one object of its arguments.' },
+  BIND_CONFLICT: { title: '`{bind x}` sets the value itself', why: 'A separate `value` (or `checked`) attribute would fight the binding over what the element shows.', bad: '<input value={name} {bind name} />', good: '<input {bind name} />' },
+  BIND_RADIO: { title: 'A bound radio button needs a value', why: 'The radio is checked when the source equals its `value`, and selecting it writes that value.', good: '<input type="radio" value="yearly" {bind billing} />' },
+  MATCH_SYNTAX: {
+    title: '`{#match}` syntax',
+    why: '`{#match x}` holds `{when value}` cases (several values: `{when "a", "b"}`) and optionally a final `{else}`. Without `{else}`, TypeScript checks that every value of the type has a case.',
+    good: '{#match status}\n  {when "pending"}<p>Waiting</p>\n  {when "accepted", "rejected"}<p>Done</p>\n{/match}',
+  },
+  AFFECTS_TARGET: { title: '`affects x` takes a loaded value', why: '`affects` re-requests values bound with `x = await …` when the action succeeds; other values have nothing to re-request.' },
+  AFFECTS_SYNTAX: { title: '`affects` syntax', why: 'List loaded values after the parameters: `action save() drop affects users, teams { … }`.' },
   // Warnings: likely bugs.
   ARG_COPY: {
     title: 'A source copies an argument once',

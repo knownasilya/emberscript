@@ -27,7 +27,7 @@ interface ListSignature<T> {
 }
 
 class List<T> extends Component<ListSignature<T>> {
-  __e1 = (item: any) => item as T;
+  __e1 = (item: (NonNullable<ListSignature<T>['Args']['items']> extends Iterable<infer U> ? U : any)) => item as T;
 
   <template>
     <section class="list">

@@ -67,9 +67,9 @@ export default class Profile extends Component<ProfileSignature> {
     return ['1', '2', '3', '4'];
   }
 
-  __e2 = (id: any) => id === this.userId ? 'active' : '';
+  __e2 = (id: (NonNullable<Profile['__e1']> extends Iterable<infer U> ? U : any)) => id === this.userId ? 'active' : '';
 
-  __e3 = (id: any) => () => { this.userId = id };
+  __e3 = (id: (NonNullable<Profile['__e1']> extends Iterable<infer U> ? U : any)) => () => { this.userId = id };
 
   __e4 = () => this.__refresh_posts();
 

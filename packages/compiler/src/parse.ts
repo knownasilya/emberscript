@@ -1,5 +1,5 @@
 import { parse as babelParse } from '@babel/parser';
-import type {
+import type { IfBranch, Span,
   ActionMember,
   ArgDecl,
   Attr,
@@ -491,11 +491,25 @@ class Parser {
     const params = { text: src.slice(i + 1, pEnd - 1), start: i + 1 };
     i = skipTrivia(src, pEnd);
     let policy: ActionMember['policy'] = null;
-    const word = readIdent(src, i);
-    if (word) {
-      if (!['drop', 'restartable', 'enqueue', 'keepLatest'].includes(word)) {
-        this.fail('ACTION_POLICY', `\`${word}\` is not a concurrency policy: use drop, restartable, enqueue or keepLatest`, i, i + word.length);
+    const affects: { name: string; span: Span }[] = [];
+    for (let word = readIdent(src, i); word; word = readIdent(src, i)) {
+      if (word === 'affects') {
+        // `affects users, posts`: refreshed when the action succeeds.
+        i = skipTrivia(src, i + word.length);
+        for (;;) {
+          const n = readIdent(src, i);
+          if (!n) this.fail('AFFECTS_SYNTAX', 'expected a loaded value after `affects`: `affects users`', i);
+          affects.push({ name: n, span: { start: i, end: i + n.length } });
+          i = skipTrivia(src, i + n.length);
+          if (src[i] !== ',') break;
+          i = skipTrivia(src, i + 1);
+        }
+        continue;
       }
+      if (!['drop', 'restartable', 'enqueue', 'keepLatest'].includes(word)) {
+        this.fail('ACTION_POLICY', `\`${word}\` is not a concurrency policy: use drop, restartable, enqueue or keepLatest (or \`affects x\`)`, i, i + word.length);
+      }
+      if (policy) this.fail('ACTION_POLICY', 'an action has one concurrency policy', i, i + word.length);
       policy = word as ActionMember['policy'];
       i = skipTrivia(src, i + word.length);
     }
@@ -506,6 +520,7 @@ class Parser {
       name,
       params,
       policy,
+      affects,
       body: { text: src.slice(i, bEnd), start: i },
       ...this.actionCatch(bEnd),
       nameSpan: { start: nameStart, end: nameEnd },
@@ -644,8 +659,10 @@ class Parser {
   /** True if a `{else …}` or `{/…}` tag starts at `i`. */
   private isControl(i: number): boolean {
     const j = skipTrivia(this.src, i + (this.src[i + 1] === '{' ? 2 : 1));
-    return this.src[j] === '/' || wordAt(this.src, j, 'else');
+    return this.src[j] === '/' || wordAt(this.src, j, 'else') || (this.matchDepth > 0 && this.src[i + 1] !== '{' && wordAt(this.src, j, 'when'));
   }
+
+  private matchDepth = 0;
 
   /** `{{…}}` in content: a comment, a raw Glimmer block, or a raw mustache. */
   private raw(start: number): { node: MarkupNode | null; end: number } {
@@ -727,13 +744,27 @@ class Parser {
   /** Reads a control tag at `i`: `{else}`, `{else if cond}`, `{else as |e|}` or `{/name}`. */
   private control(i: number):
     | { kind: 'close'; name: string; end: number }
-    | { kind: 'else'; cond: Src | null; param: string | null; end: number } {
+    | { kind: 'when'; values: Src[]; end: number }
+    | { kind: 'else'; cond: Src | null; param: string | null; section?: 'loading' | 'error'; end: number } {
     const src = this.src;
     const end = skipBalanced(src, i);
     let j = skipTrivia(src, i + 1);
     if (src[j] === '/') {
       const name = src.slice(j + 1, end - 1).trim();
       return { kind: 'close', name, end };
+    }
+    if (wordAt(src, j, 'when')) {
+      const values: Src[] = [];
+      let k = j + 4;
+      while (k < end - 1) {
+        let comma = findAtDepth0(src, k, (q) => src[q] === ',', end - 1);
+        if (comma === -1) comma = end - 1;
+        const v = trimSrc(src, k, comma);
+        if (v.text) values.push(v);
+        k = comma + 1;
+      }
+      if (!values.length) this.fail('MATCH_SYNTAX', 'expected a value after `when`: `{when "pending"}`', i, end);
+      return { kind: 'when', values, end };
     }
     j = skipTrivia(src, j + 4);
     if (wordAt(src, j, 'if')) {
@@ -743,6 +774,9 @@ class Parser {
     }
     const rest = src.slice(j, end - 1).trim();
     if (!rest) return { kind: 'else', cond: null, param: null, end };
+    if (rest === 'loading') return { kind: 'else', cond: null, param: null, section: 'loading', end };
+    const em = /^error(?:\s+as\s*\|\s*([A-Za-z_$][\w$]*)\s*\|)?$/.exec(rest);
+    if (em) return { kind: 'else', cond: null, param: em[1] ?? 'error', section: 'error', end };
     const m = /^as\s*\|\s*([A-Za-z_$][\w$]*)\s*\|$/.exec(rest);
     if (!m) this.fail('BLOCK_SYNTAX', 'expected `{else}`, `{else if …}` or `{else as |e|}`', i, end);
     return { kind: 'else', cond: null, param: m[1], end };
@@ -780,6 +814,8 @@ class Parser {
             const end = this.expectClose(ctl, kw, ctl.end - 1);
             return { node: { kind: 'if', branches, span: { start, end } }, end };
           }
+          if (ctl.kind === 'when') this.fail('BLOCK_SYNTAX', '`{when}` belongs to `{#match}`', ctl.end);
+          if (ctl.section) this.fail('BLOCK_SYNTAX', `\`{else ${ctl.section}}\` belongs to \`{#await}\``, ctl.end);
           if (cond === null) this.fail('BLOCK_SYNTAX', `expected \`{/${kw}}\` after \`{else}\``, ctl.end);
           if (ctl.param) this.fail('BLOCK_SYNTAX', '`{else as |…|}` belongs to `{#errored}`', ctl.end);
           cond = ctl.cond;
@@ -839,6 +875,69 @@ class Parser {
             : { kind: 'errored', param, body: body.nodes, fallback, span: { start, end } };
         return { node, end };
       }
+      case 'await': {
+        // {#await} body {else loading} … {else error as |e|} … {/await}:
+        // {#loading} inside {#errored}, in one block.
+        if (header.text) this.fail('BLOCK_SYNTAX', '`{#await}` takes no arguments: it covers the loaded values its body reads', header.start, header.start + header.text.length);
+        const body = this.section(headerEnd);
+        let ctl = body.ctl;
+        let loading: MarkupNode[] = [];
+        let error: { param: string; nodes: MarkupNode[] } | null = null;
+        while (ctl.kind === 'else') {
+          if (!ctl.section) this.fail('BLOCK_SYNTAX', '`{#await}` takes `{else loading}` and `{else error as |e|}`', ctl.end);
+          const which = ctl.section;
+          const param = ctl.param ?? 'error';
+          const s = this.section(ctl.end);
+          if (which === 'loading') {
+            if (error) this.fail('BLOCK_SYNTAX', 'put `{else loading}` before `{else error}`', ctl.end);
+            loading = s.nodes;
+          } else {
+            if (error) this.fail('BLOCK_SYNTAX', '`{else error}` appears twice', ctl.end);
+            error = { param, nodes: s.nodes };
+          }
+          ctl = s.ctl;
+        }
+        if (ctl.kind === 'when') this.fail('BLOCK_SYNTAX', '`{when}` belongs to `{#match}`', ctl.end);
+        const end = this.expectClose(ctl, 'await', ctl.end - 1);
+        const inner: MarkupNode = { kind: 'loading', body: body.nodes, fallback: loading, span: { start, end } };
+        // Without `{else error}` failures still have to be handled somewhere
+        // (an outer {#errored}, or `catch`), so only wrap when it's given.
+        const node: MarkupNode = error ? { kind: 'errored', param: error.param, body: [inner], fallback: error.nodes, span: { start, end } } : inner;
+        return { node, end };
+      }
+      case 'match': {
+        // {#match subject}{when "a", "b"} … {when "c"} … {else} … {/match}
+        if (!header.text) this.fail('EMPTY_EXPRESSION', 'expected a value after `{#match`', hash);
+        this.matchDepth++;
+        let s = this.section(headerEnd);
+        if (s.nodes.some((n) => n.kind !== 'text' || n.text.trim())) this.fail('MATCH_SYNTAX', '`{#match}` starts with a `{when …}` case', headerEnd);
+        const branches: IfBranch[] = [];
+        const cases: Src[] = [];
+        let hasElse = false;
+        for (;;) {
+          const ctl = s.ctl;
+          if (ctl.kind === 'close') {
+            this.matchDepth--;
+            const end = this.expectClose(ctl, 'match', ctl.end - 1);
+            if (!branches.length) this.fail('MATCH_SYNTAX', '`{#match}` needs at least one `{when …}`', start, headerEnd);
+            return { node: { kind: 'if', branches, match: hasElse ? undefined : { subject: header, cases }, span: { start, end } }, end };
+          }
+          if (hasElse) this.fail('MATCH_SYNTAX', '`{else}` is the last case of `{#match}`', ctl.end);
+          let cond: Src | null = null;
+          if (ctl.kind === 'when') {
+            cases.push(...ctl.values);
+            // `(subject) === (a) || (subject) === (b)`, with the subject at its own position.
+            const parts = ctl.values.map((v) => `(${header.text}) === (${v.text})`);
+            cond = { text: parts.join(' || '), start: header.start - 1 };
+          } else {
+            if (ctl.cond || ctl.param || ctl.section) this.fail('MATCH_SYNTAX', '`{#match}` takes `{when …}` cases and a plain `{else}`', ctl.end);
+            hasElse = true;
+          }
+          const next = this.section(ctl.end);
+          branches.push({ cond, negate: false, body: next.nodes });
+          s = next;
+        }
+      }
       case 'let':
       case 'each-in': {
         const as = /\s+as\s*\|([^|]*)\|\s*$/.exec(header.text);
@@ -876,7 +975,7 @@ class Parser {
         return { node: { kind: 'inElement', target: header, body: body.nodes, span: { start, end } }, end };
       }
       default:
-        this.fail('UNKNOWN_BLOCK', `unknown block \`{#${kw}}\`: blocks are #if, #unless, #each, #each-in, #let, #in-element, #loading and #errored (use \`{{#${kw} …}}\` for any other Glimmer block)`, hash, hash + 1 + kw.length);
+        this.fail('UNKNOWN_BLOCK', `unknown block \`{#${kw}}\`: blocks are #if, #unless, #match, #each, #each-in, #let, #in-element, #await, #loading and #errored (use \`{{#${kw} …}}\` for any other Glimmer block)`, hash, hash + 1 + kw.length);
     }
   }
 
@@ -890,6 +989,7 @@ class Parser {
     const attrs: Attr[] = [];
     const modifiers: Modifier[] = [];
     const blockParams: string[] = [];
+    const binds: { target: Src; span: Span }[] = [];
     let selfClosing = false;
     for (;;) {
       i = skipTrivia(src, i);
@@ -913,6 +1013,14 @@ class Parser {
       if (src[i] === '{') {
         const end = skipBalanced(src, i);
         const inner = src.slice(i + 1, end - 1);
+        const bm = /^\s*bind\s+/.exec(inner);
+        if (bm) {
+          const target = trimSrc(src, i + 1 + bm[0].length, end - 1);
+          if (!target.text) this.fail('EMPTY_EXPRESSION', 'expected a source after `bind`: `{bind name}`', i, end);
+          binds.push({ target, span: { start: i, end } });
+          i = end;
+          continue;
+        }
         const mm = /^\s*on\s+(["'])([\w:-]+)\1\s+/.exec(inner);
         if (!mm) {
           if (/^\s*[A-Za-z_$@][\w$.-]*(\s|$)/.test(inner) && !/^\s*on\b/.test(inner)) {
@@ -972,6 +1080,7 @@ class Parser {
         attrs.push({ name, value: { kind: 'bool' }, span: { start: aStart, end: i } });
       }
     }
+    for (const b of binds) this.lowerBind(tag, attrs, modifiers, b);
     let children: MarkupNode[] = [];
     const lower = tag.toLowerCase();
     if (!selfClosing && !(VOID_ELEMENTS.has(lower) && tag === lower)) {
@@ -995,6 +1104,55 @@ class Parser {
       i = this.expect(i, '>', `to close \`</${tag}\``);
     }
     return { kind: 'element', tag, attrs, modifiers, blockParams, children, span: { start, end: i } };
+  }
+
+  /**
+   * `{bind name}`: two-way binding to a source. Becomes the property and the
+   * listener that fit the element: `value` + `input` for text, `checked` +
+   * `change` for checkboxes and radios, `valueAsNumber` for number and range
+   * inputs, and a value-setting modifier for `<select>` (whose value can only
+   * be set once its options exist).
+   */
+  private lowerBind(tag: string, attrs: Attr[], modifiers: Modifier[], b: { target: Src; span: Span }) {
+    const t = b.target;
+    const typeAttr = attrs.find((a) => a.name === 'type');
+    const type = typeAttr?.value.kind === 'string' ? typeAttr.value.text.toLowerCase() : 'text';
+    const lower = tag.toLowerCase();
+    const has = (n: string) => attrs.some((a) => a.name === n);
+    const conflict = (n: string) => {
+      if (has(n)) this.fail('BIND_CONFLICT', `\`{bind ${t.text}}\` sets \`${n}\`: remove the \`${n}\` attribute`, b.span.start, b.span.end);
+    };
+    // A handler whose text puts the target at its own source position, so
+    // diagnostics about it (writing a non-source, say) point at the right place.
+    const handler = (prefix: string, suffix: string, event: string) => {
+      modifiers.push({ name: 'on', event, handler: { text: `${prefix}${t.text}${suffix}`, start: t.start - prefix.length }, span: b.span });
+    };
+    const el = lower === 'select' ? 'HTMLSelectElement' : lower === 'textarea' ? 'HTMLTextAreaElement' : 'HTMLInputElement';
+    if (lower === 'input' && type === 'checkbox') {
+      conflict('checked');
+      attrs.push({ name: 'checked', value: { kind: 'expr', expr: t }, span: b.span });
+      handler('(__e: Event) => { ', ' := (__e.target as HTMLInputElement).checked }', 'change');
+    } else if (lower === 'input' && type === 'radio') {
+      conflict('checked');
+      const v = attrs.find((a) => a.name === 'value');
+      const value = v?.value.kind === 'string' ? JSON.stringify(v.value.text) : v?.value.kind === 'expr' ? `(${v.value.expr.text})` : null;
+      if (!value) this.fail('BIND_RADIO', 'a bound radio button needs a `value`: `<input type="radio" value="a" {bind choice}>`', b.span.start, b.span.end);
+      attrs.push({ name: 'checked', value: { kind: 'expr', expr: { text: `${t.text} === ${value}`, start: t.start } }, span: b.span });
+      handler('() => { ', ` := ${value} }`, 'change');
+    } else if (lower === 'input' && (type === 'number' || type === 'range')) {
+      conflict('value');
+      attrs.push({ name: 'value', value: { kind: 'expr', expr: t }, span: b.span });
+      handler('(__e: Event) => { ', ' := (__e.target as HTMLInputElement).valueAsNumber }', 'input');
+    } else if (lower === 'select') {
+      conflict('value');
+      modifiers.push({ name: 'setValue', value: t, span: b.span });
+      handler('(__e: Event) => { ', ' := (__e.target as HTMLSelectElement).value as any }', 'change');
+    } else {
+      // Text inputs, textareas, and components that pass `...attributes` to one.
+      conflict('value');
+      attrs.push({ name: 'value', value: { kind: 'expr', expr: t }, span: b.span });
+      handler('(__e: Event) => { ', ` := (__e.target as ${el}).value }`, 'input');
+    }
   }
 
   /** A quoted attribute value, which may interpolate `{expr}`s (escape a brace as `\{`). */

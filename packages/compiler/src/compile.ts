@@ -325,6 +325,26 @@ class ComponentGen {
   errorRootsMemo = new Map<string, Set<string>>();
   effects: string[] = [];
   localsStack: string[] = [];
+  /** The TypeScript type of each block local in scope (innermost last), for helper parameters. */
+  localTypes = new Map<string, string[]>();
+
+  pushLocalTypes(names: string[], types: (string | null)[]) {
+    names.forEach((n, i) => {
+      const t = types[i];
+      const list = this.localTypes.get(n) ?? [];
+      list.push(t && t !== 'unknown' ? t : 'any');
+      this.localTypes.set(n, list);
+    });
+  }
+
+  popLocalTypes(names: string[]) {
+    for (const n of names) this.localTypes.get(n)?.pop();
+  }
+
+  /** The element type of a list, for `{#each}`'s item. */
+  iterElementType(listType: string): string | null {
+    return listType === 'unknown' ? null : `(NonNullable<${listType}> extends Iterable<infer U> ? U : any)`;
+  }
   /** The tag `...attributes` is applied to, for the signature's `Element`. */
   elementType: string | null = null;
   /** For the `runtime` target: the class that scopes this component's styles. */
@@ -780,7 +800,19 @@ class ComponentGen {
         : waitFor === 'undefined'
           ? ''
           : `, ${waitFor}`;
-    this.classMembers.push(`${member.name} = ${action}(this, ${JSON.stringify(member.name)}, async (${params}) => ${w.code}${extra});`);
+    let body = w.code;
+    const refreshes: string[] = [];
+    for (const a of member.affects) {
+      if (this.resolve(a.name)?.kind !== 'await') {
+        this.report('AFFECTS_TARGET', `\`affects ${a.name}\`: only values loaded with \`${a.name} = await …\` can be refreshed`, a.span.start, a.span.end);
+        continue;
+      }
+      refreshes.push(`this.__refresh_${a.name}();`);
+    }
+    // Refreshed on success, before the action's guesses are released, so the
+    // guessed values stay up until the new data arrives.
+    if (refreshes.length) body = `{\n  __t.onCommit(() => { ${refreshes.join(' ')} });${body.slice(1)}`;
+    this.classMembers.push(`${member.name} = ${action}(this, ${JSON.stringify(member.name)}, async (${params}) => ${body}${extra});`);
   }
 
   emitEffect(member: EffectMember) {
@@ -864,13 +896,23 @@ class ComponentGen {
           return r.sub;
         };
         const params = node.kind === 'inElement' ? [] : node.params;
-        const head =
-          node.kind === 'let'
-            ? `{{#let ${node.values.map(lower).join(' ')} as |${params.join(' ')}|}}`
-            : node.kind === 'eachIn'
-              ? `{{#each-in ${lower(node.object)} as |${params.join(' ')}|}}`
-              : `{{#in-element ${lower(node.target)}}}`;
+        let types: (string | null)[] = [];
+        let head: string;
+        if (node.kind === 'let') {
+          const subs = node.values.map(lower);
+          types = subs.map((v) => this.typeOfTemplateValue(v));
+          head = `{{#let ${subs.join(' ')} as |${params.join(' ')}|}}`;
+        } else if (node.kind === 'eachIn') {
+          const obj = lower(node.object);
+          const ot = this.typeOfTemplateValue(obj);
+          types = ['string', ot === 'unknown' ? null : `NonNullable<${ot}>[keyof NonNullable<${ot}>]`];
+          head = `{{#each-in ${obj} as |${params.join(' ')}|}}`;
+        } else {
+          head = `{{#in-element ${lower(node.target)}}}`;
+        }
+        this.pushLocalTypes(params, types);
         const body = this.withLocals(params, ctx, (c) => this.renderNodes(node.body, c));
+        this.popLocalTypes(params);
         merge(out, { ...body, tpl: '' });
         let inverse = '';
         if (node.kind === 'eachIn' && node.inverse) {
@@ -906,6 +948,18 @@ class ComponentGen {
           merge(out, { ...body, tpl: '' });
         });
         out.tpl += '{{/if}}';
+        if (node.match && this.gts) {
+          // `{#match}` without `{else}`: TypeScript checks every case is covered.
+          const quiet = () => {};
+          const opts = { mode: 'expr' as const, imperative: false, resolve: this.resolve, report: quiet };
+          const subject = walk(node.match.subject, opts).code;
+          const cases = node.match.cases.map((c) => `__v === (${walk(c, opts).code})`).join(' || ');
+          const locals = ctx.locals.filter((l) => new RegExp(`\\b${l}\\b`).test(node.match!.subject.text));
+          const params = locals.map((l) => `${l}: ${this.typeOfLocal(l)}`).join(', ');
+          this.helpers.push(
+            `// {#match} without {else}: a missing case fails to type-check here.\n__match${++this.counter} = (${params}): void => {\n  const __v = ${subject};\n  if (${cases}) return;\n  const __missingCase: never = __v;\n  void __missingCase;\n};`,
+          );
+        }
         return out;
       }
       case 'each': {
@@ -914,7 +968,9 @@ class ComponentGen {
         const locals = [node.item, ...(node.index ? [node.index] : [])];
         if (node.index) this.indexLocals.add(node.index);
         this.localsStack.push(...locals);
+        this.pushLocalTypes(locals, [this.iterElementType(this.typeOfTemplateValue(list.sub)), 'number']);
         const body = this.renderNodes(node.body, { locals: [...ctx.locals, ...locals] });
+        this.popLocalTypes(locals);
         this.localsStack.length -= locals.length;
         const inverse = node.inverse ? this.renderNodes(node.inverse, ctx) : null;
         const out: RenderOut = {
@@ -947,7 +1003,9 @@ class ComponentGen {
       case 'errored': {
         const body = this.renderNodes(node.body, ctx);
         this.localsStack.push(node.param);
+        this.pushLocalTypes([node.param], ['Error']);
         const fallback = this.renderNodes(node.fallback, { locals: [...ctx.locals, node.param] });
+        this.popLocalTypes([node.param]);
         this.localsStack.length -= 1;
         const states = [...body.errors.keys()].map((r) => `this.__${r}_s`);
         const out: RenderOut = { tpl: '', pending: new Map(), errors: fallback.errors };
@@ -1093,6 +1151,14 @@ class ComponentGen {
         const r = this.rewriteRaw(mod.text);
         merge(out, { tpl: '', pending: r.pending, errors: r.errors });
         parts.push(`{{${r.text}}}`);
+        continue;
+      }
+      if (mod.name === 'setValue') {
+        const v = this.value(mod.value, ctx);
+        merge(out, { tpl: '', pending: v.pending, errors: v.errors });
+        const setValue = this.m.use(RUNTIME_MODULE, 'setValue');
+        this.templateScope.add(setValue);
+        parts.push(`{{${setValue} ${v.sub}}}`);
         continue;
       }
       const on = this.m.use('@ember/modifier', 'on');
@@ -1256,8 +1322,8 @@ class ComponentGen {
     while (ast?.type?.startsWith('TS')) ast = ast.expression;
     const isFn = ast?.type === 'ArrowFunctionExpression' || ast?.type === 'FunctionExpression';
     if (locals.length) {
-      // Block locals come from `{{#each}}`/`{{#let}}`; their types aren't known here.
-      const params = locals.map((l) => (this.gts ? `${l}: any` : l)).join(', ');
+      // Block locals come from `{{#each}}`/`{{#let}}`: typed from what they range over.
+      const params = locals.map((l) => (this.gts ? `${l}: ${this.typeOfLocal(l)}` : l)).join(', ');
       this.helpers.push(`${id} = (${params}) => ${wrapForArrow(code)};`);
       return res(`this.${id} ${locals.join(' ')}`, `(this.${id} ${locals.join(' ')})`);
     }
@@ -1281,8 +1347,33 @@ class ComponentGen {
     if (m) return `${this.c.name}Signature${this.c.typeParams ? `<${splitTypeParams(this.c.typeParams).join(', ')}>` : ''}['Args']['${m[1]}']`;
     m = /^this\.([\w$]+)$/.exec(sub);
     if (m) return `${cls}['${m[1]}']`;
+    if (/^[\w$]+$/.test(sub) && this.localTypes.get(sub)?.length) {
+      const t = this.typeOfLocal(sub);
+      return t === 'any' ? 'unknown' : t;
+    }
     if (this.indexLocals.has(sub)) return 'number';
+    // A longer path: the base's type, then each property.
+    m = /^(@?[\w$]+(?:\.[\w$]+)*)$/.exec(sub);
+    if (m) {
+      const segs = sub.split('.');
+      let base: string;
+      let rest: string[];
+      if (segs[0] === 'this' && segs.length > 2) {
+        base = `${cls}['${segs[1]}']`;
+        rest = segs.slice(2);
+      } else {
+        base = this.typeOfTemplateValue(segs[0]);
+        rest = segs.slice(1);
+      }
+      if (base === 'unknown' || !rest.length) return 'unknown';
+      return rest.reduce((t, seg) => `NonNullable<${t}>['${seg}']`, base);
+    }
     return 'unknown';
+  }
+
+  typeOfLocal(name: string): string {
+    const list = this.localTypes.get(name);
+    return list?.length ? list[list.length - 1] : 'any';
   }
 
   /** True if `ast` is a bare name declared with a type that can't be an array. */

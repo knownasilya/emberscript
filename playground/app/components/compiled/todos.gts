@@ -54,13 +54,13 @@ export default class Todos extends Component<TodosSignature> {
   }
 
   add = __action(this, "add", async (__t: Transaction) => {
+    __t.onCommit(() => { this.__refresh_todos(); });
       const title = this.draft.trim()
       if (!title) return
       __t.source(this, "draft", '')
       // Shown until the new list arrives from the server.
       __t.binding(this, "todos", () => this.__todos_q, [...this.todos, { id: `new-${Date.now()}`, title, done: false }])
       await __t.step(__create(this.store, 'todo', { title, done: false }))
-      this.__refresh_todos()
     }, () => [this.__todos_q]);
 
   toggle = __action(this, "toggle", async (__t: Transaction, todo: Todo) => {
@@ -69,14 +69,14 @@ export default class Todos extends Component<TodosSignature> {
     });
 
   remove = __action(this, "remove", async (__t: Transaction, todo: Todo) => {
+    __t.onCommit(() => { this.__refresh_todos(); });
       __t.binding(this, "todos", () => this.__todos_q, this.todos.filter((t) => t.id !== todo.id))
       await __t.step(__destroy(this.store, todo))
-      this.__refresh_todos()
     }, () => [this.__todos_q]);
 
   __e1 = (e: Event) => { e.preventDefault(); this.add() };
 
-  __e2 = (e: Event) => { this.draft = (e.target as HTMLInputElement).value };
+  __e2 = (__e: Event) => { this.draft = (__e.target as HTMLInputElement).value };
 
   get __e3() {
     return __actionPending(this, "add");
@@ -86,17 +86,17 @@ export default class Todos extends Component<TodosSignature> {
     return __actionPending(this, "add") ? 'Adding…' : 'Add';
   }
 
-  __e5 = () => { this.showDone = !this.showDone };
+  __e5 = (__e: Event) => { this.showDone = (__e.target as HTMLInputElement).checked };
 
-  __e6 = (todo: any) => todo.done ? 'done' : '';
+  __e6 = (todo: (NonNullable<Todos['visible']> extends Iterable<infer U> ? U : any)) => todo.done ? 'done' : '';
 
-  __e7 = (todo: any) => todo.id.startsWith('new-');
+  __e7 = (todo: (NonNullable<Todos['visible']> extends Iterable<infer U> ? U : any)) => todo.id.startsWith('new-');
 
-  __e8 = (todo: any) => () => this.toggle(todo);
+  __e8 = (todo: (NonNullable<Todos['visible']> extends Iterable<infer U> ? U : any)) => () => this.toggle(todo);
 
-  __e9 = (todo: any) => todo.id.startsWith('new-');
+  __e9 = (todo: (NonNullable<Todos['visible']> extends Iterable<infer U> ? U : any)) => todo.id.startsWith('new-');
 
-  __e10 = (todo: any) => () => this.remove(todo);
+  __e10 = (todo: (NonNullable<Todos['visible']> extends Iterable<infer U> ? U : any)) => () => this.remove(todo);
 
   get __pending11(): boolean {
     return __anyPending(this.__todos_s);
@@ -124,24 +124,22 @@ export default class Todos extends Component<TodosSignature> {
       {{#if this.__error13}}{{#let this.__error13 as |e|}}
         <p class="error">{{e.message}}</p>
         <button {{on "click" this.__e12}}>Retry</button>
-      {{/let}}{{else}}
-        {{#if this.__pending11}}
-          <p class="muted">Loading todos…</p>
-        {{else}}
-          <ul>
-            {{#each this.visible key="id" as |todo|}}
-              <li class="todo {{this.__e6 todo}}">
-                <input type="checkbox" checked={{todo.done}} disabled={{this.__e7 todo}} {{on "change" (this.__e8 todo)}}>
-                <span>{{todo.title}}</span>
-                <button class="link" title="Delete" disabled={{this.__e9 todo}} {{on "click" (this.__e10 todo)}}>✕</button>
-              </li>
-            {{else}}
-              <li class="muted">Nothing to do.</li>
-            {{/each}}
-          </ul>
-          <p class="muted">{{this.remaining}} left</p>
-        {{/if}}
-      {{/if}}
+      {{/let}}{{else}}{{#if this.__pending11}}
+        <p class="muted">Loading todos…</p>
+      {{else}}
+        <ul>
+          {{#each this.visible key="id" as |todo|}}
+            <li class="todo {{this.__e6 todo}}">
+              <input type="checkbox" checked={{todo.done}} disabled={{this.__e7 todo}} {{on "change" (this.__e8 todo)}}>
+              <span>{{todo.title}}</span>
+              <button class="link" title="Delete" disabled={{this.__e9 todo}} {{on "click" (this.__e10 todo)}}>✕</button>
+            </li>
+          {{else}}
+            <li class="muted">Nothing to do.</li>
+          {{/each}}
+        </ul>
+        <p class="muted">{{this.remaining}} left</p>
+      {{/if}}{{/if}}
     </section>
   </template>
 }

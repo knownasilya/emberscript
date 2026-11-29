@@ -284,6 +284,20 @@ The block renders its content when the data is ready. `{else}` is the fallback: 
 
 A boundary covers only the values read inside it. Nest boundaries to handle parts of the page independently.
 
+`{#await}` is both at once, the usual case:
+
+```gx
+{#await}
+  <h2>{user.name}</h2>
+{else loading}
+  <p>Loading…</p>
+{else error as |e|}
+  <p class="error">{e.message}</p>
+{/await}
+```
+
+Both fallbacks are optional. Leave out `{else error}` and failures still have to be handled, by an outer `{#errored}` or a `catch` (the checker says so), rather than being silently swallowed.
+
 ### Actions: `action name(params) { … }`
 
 ```gx
@@ -293,6 +307,15 @@ action add() {
   draft := ''
   await create('todo', { title, done: false })
   refresh(todos)
+}
+```
+
+**`affects`.** An action that changes server data usually needs a list re-requested afterwards. `affects` says which, and they are refreshed when the action succeeds (before its guesses are released, so a guessed list stays up until the new one arrives):
+
+```gx
+action add() drop affects todos {
+  guess todos := [...todos, { id: 'new', title: draft, done: false }]
+  await create('todo', { title: draft, done: false })
 }
 ```
 
@@ -502,6 +525,9 @@ The view is a Glimmer template inside `<template>…</template>`, written with s
 | `{yield}` / `{yield to="icon"}` | `{{yield}}` / `{{yield to="icon"}}` |
 | `<Card as \|c\|>`, `<:icon>…</:icon>` | block parameters and named blocks, as in Glimmer |
 | `<Button {on "click" f}>` | modifiers on a component apply to its `...attributes` element |
+| `{bind x}` in a tag | `value={{x}}` + `{{on "input" …}}`; `checked` + `change` for checkboxes and radios (`value="a"` picks the radio's value); `valueAsNumber` for number and range inputs; a modifier for `<select>` |
+| `{#await} … {else loading} … {else error as \|e\|} … {/await}` | `{#loading}` inside `{#errored}` |
+| `{#match x}{when "a", "b"} … {when "c"} … {else} … {/match}` | `{{#if}}`/`{{else if}}` on `x === …`; without `{else}`, a type check that every case of `x`'s type is covered |
 | `{!-- comment --}` | (removed) |
 | `\{` | a literal `{` |
 | `<style>` | a scoped stylesheet (see below) |
@@ -757,7 +783,6 @@ Limitations:
 - **No source maps yet:** errors at run time point into the generated `.gts`, not the `.gx` line.
 - **Full reloads on edit:** editing a `.gx` file reloads the page; there's no hot module replacement for components.
 - **Regular expression literals** are not recognised by the scanner that finds where embedded code ends. A regex containing an unbalanced bracket or quote will confuse it, so use `new RegExp(…)` in those cases.
-- **Loop variables are typed `any`** in generated helpers.
 - **Whole-value writes only:** sources are replaced, not deep-tracked, so you write the whole value.
 - **Glint errors in `.gx` code point at the generated file** in `.gx-types/`, not the `.gx` line (the same source-map gap as above).
 
@@ -767,7 +792,7 @@ Roadmap:
 - A Glint language plugin that reads `.gx` directly, so editors show type errors on the `.gx` line without the types directory.
 - Editor support: a language server built from the compiler's diagnostics, and a syntax grammar.
 - `affects x` on an action, to refresh related queries after a mutation without an explicit `refresh(x)`.
-- Typed loop variables and better type flow from request builders.
+- Better type flow from request builders.
 
 ## License
 
