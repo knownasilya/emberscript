@@ -103,7 +103,26 @@ There are two ways to use `.gx` files with the plugin:
 - **Import them.** `import Card from './card.gx'` compiles the file in memory to `.gts`, served as `card.gx.gts`, and Embroider's usual `.gts` pipeline (template tag, Babel, ember-scoped-css) does the rest. Checker errors show in Vite's error overlay with a code frame, and editing a `.gx` file reloads the page.
 - **Mirror them.** Ember finds route templates (and resolver-looked-up components) by file name, not by import, so they need to exist as `.gts` files. `mirror` compiles each `.gx` file in `from` to a `.gts` file in `to`, at startup and on every change. A file with errors isn't written, and its problems are printed in the terminal.
 
-For TypeScript, add `"@emberscript/compiler/types"` to `compilerOptions.types`, so that `import X from './x.gx'` type-checks. The component is typed loosely as `ComponentLike<any>` for now.
+#### Types for `.gx` imports (Glint)
+
+The plugin writes each `.gx` file's compiled `.gts` to `.gx-types/`, mirroring the app (`app/components/card.gx` → `.gx-types/app/components/card.gx.gts`), at startup and on every change. Point TypeScript at it with `rootDirs`, and `import Card from './card.gx'` gets the component's real signature: Glint checks the arguments you pass, the blocks and the element type, and errors inside the `.gx` code show up too.
+
+```jsonc
+// tsconfig.json
+{
+  "include": ["app", "types", ".gx-types"],
+  "compilerOptions": {
+    "rootDirs": [".", ".gx-types"],
+    "paths": {
+      // if you import through an alias, add the types directory after it
+      "my-app/*": ["./app/*", "./.gx-types/app/*"]
+    },
+    "types": ["@emberscript/compiler/types"] // fallback for files without types yet
+  }
+}
+```
+
+Add `.gx-types` to `.gitignore`. In CI, generate the types before Glint runs, since there's no dev server: `gx types && ember-tsc --noEmit`. If `tsconfig.json` doesn't mention the directory, the plugin prints the setup above once. `emberscript({ types: false })` turns this off, and `types: 'other-dir'` moves it. Files that `mirror` compiles are real `.gts` files already, so they get no copy here.
 
 ### With the CLI
 
@@ -115,6 +134,12 @@ npx gx compile app/components
 
 ```bash
 npx gx compile src --out app/components/generated
+```
+
+Write the types directory for Glint (see above), for CI or projects without the plugin:
+
+```bash
+npx gx types
 ```
 
 Check without writing anything (exits non-zero on errors, for CI):
@@ -734,12 +759,12 @@ Limitations:
 - **Regular expression literals** are not recognised by the scanner that finds where embedded code ends. A regex containing an unbalanced bracket or quote will confuse it, so use `new RegExp(…)` in those cases.
 - **Loop variables are typed `any`** in generated helpers.
 - **Whole-value writes only:** sources are replaced, not deep-tracked, so you write the whole value.
-- **No `.d.gx` declarations or cross-file checking:** imported `.gx` components are trusted.
+- **Glint errors in `.gx` code point at the generated file** in `.gx-types/`, not the `.gx` line (the same source-map gap as above).
 
 Roadmap:
 
 - Source maps from `.gx` to `.gts`, so the plugin can map run-time errors and breakpoints back to the `.gx` source.
-- Precise types for imported `.gx` components (a `.d.ts` generated per file instead of `ComponentLike<any>`).
+- A Glint language plugin that reads `.gx` directly, so editors show type errors on the `.gx` line without the types directory.
 - Editor support: a language server built from the compiler's diagnostics, and a syntax grammar.
 - `affects x` on an action, to refresh related queries after a mutation without an explicit `refresh(x)`.
 - Typed loop variables and better type flow from request builders.

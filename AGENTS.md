@@ -6,6 +6,7 @@ EmberScript compiles `.gx` files to strict-mode Ember `.gts` components. The che
 npx gx check app --json          # machine-readable diagnostics, each with a title, explanation and fix
 npx gx explain WRITE_OUTSIDE_ACTION
 npx gx compile app/components-gx --out app/components
+npx gx types && npx ember-tsc --noEmit   # Glint checks .gx imports with their real signatures
 ```
 
 Every diagnostic has a code. `gx explain CODE` gives the reason and a refused/fixed pair; follow the fixed pattern rather than working around the check.

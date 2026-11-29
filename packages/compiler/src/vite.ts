@@ -26,6 +26,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { compile } from './compile.js';
 import { formatDiagnostic } from './format.js';
+import { DEFAULT_TYPES_DIR, TSCONFIG_HINT, tsconfigMissesTypes, writeTypes, writeTypesFor } from './types.js';
 
 export interface MirrorOption {
   /** A directory of `.gx` files, relative to the Vite root. */
@@ -37,6 +38,12 @@ export interface MirrorOption {
 export interface EmberScriptOptions {
   /** Directories whose `.gx` files are compiled to `.gts` files on disk. */
   mirror?: MirrorOption[];
+  /**
+   * Where to write types for `.gx` imports, relative to the Vite root, so
+   * Glint checks the arguments passed to them (default `.gx-types`; add it
+   * to tsconfig's `rootDirs` and `include`). `false` turns this off.
+   */
+  types?: string | false;
 }
 
 /** The id a `.gx` module is served under, so `.gts` tooling picks it up. */
@@ -62,6 +69,7 @@ interface DevServer {
 
 export function emberscript(options: EmberScriptOptions = {}) {
   let root = process.cwd();
+  let hinted = false;
   const mirrors = () => (options.mirror ?? []).map((m) => ({ from: resolve(root, m.from), to: resolve(root, m.to) }));
 
   /** Compiles one mirrored file; returns the diagnostics text, if any. */
@@ -104,6 +112,14 @@ export function emberscript(options: EmberScriptOptions = {}) {
 
     buildStart(this: PluginContext) {
       mirrorAll((msg) => this.warn(msg));
+      if (options.types !== false) {
+        const out = options.types ?? DEFAULT_TYPES_DIR;
+        writeTypes(root, ['.'], out, mirrors().map((m) => m.from));
+        if (!hinted && tsconfigMissesTypes(root, out)) {
+          hinted = true;
+          this.warn(TSCONFIG_HINT(out));
+        }
+      }
     },
 
     async resolveId(this: PluginContext, source: string, importer: string | undefined, opts?: { scan?: boolean }) {
@@ -153,10 +169,11 @@ export function emberscript(options: EmberScriptOptions = {}) {
 
     configureServer(server: DevServer) {
       const list = mirrors();
-      if (!list.length) return;
-      server.watcher.add(list.map((m) => m.from));
+      if (list.length) server.watcher.add(list.map((m) => m.from));
       const onChange = (file: string) => {
         if (!GX.test(file)) return;
+        const mirrored = list.some(({ from }) => !relative(from, file).startsWith('..'));
+        if (options.types !== false && !mirrored) writeTypesFor(file, root, options.types ?? DEFAULT_TYPES_DIR);
         for (const { from, to } of list) {
           if (relative(from, file).startsWith('..')) continue;
           const problems = mirrorFile(file, from, to);

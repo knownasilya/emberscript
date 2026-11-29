@@ -87,3 +87,35 @@ describe('vite plugin', () => {
     expect(warnings.join('\n')).toContain('ASSIGNMENT_OPERATOR');
   });
 });
+
+describe('types for .gx imports', () => {
+  it('writes each .gx file as .gx-types/<path>.gx.gts at build start', () => {
+    const root = project();
+    const plugin = emberscript();
+    plugin.configResolved({ root });
+    const { ctx } = context();
+    plugin.buildStart.call(ctx as never);
+    const types = join(root, '.gx-types/app/components/counter.gx.gts');
+    expect(readFileSync(types, 'utf8')).toContain('export default class Counter extends Component<CounterSignature>');
+    // A file that doesn't compile gets no types (the build reports it).
+    expect(existsSync(join(root, '.gx-types/app/components/broken.gx.gts'))).toBe(false);
+  });
+
+  it('says how to set up tsconfig when it lacks the types directory', () => {
+    const root = project();
+    writeFileSync(join(root, 'tsconfig.json'), '{ "include": ["app"] }');
+    const plugin = emberscript();
+    plugin.configResolved({ root });
+    const { ctx, warnings } = context();
+    plugin.buildStart.call(ctx as never);
+    expect(warnings.some((w) => w.includes('"rootDirs": [".", ".gx-types"]'))).toBe(true);
+  });
+
+  it('can be turned off', () => {
+    const root = project();
+    const plugin = emberscript({ types: false });
+    plugin.configResolved({ root });
+    plugin.buildStart.call(context().ctx as never);
+    expect(existsSync(join(root, '.gx-types'))).toBe(false);
+  });
+});

@@ -4,12 +4,15 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { compile } from './compile.js';
 import { formatDiagnostic } from './format.js';
 import { CODES, explain } from './codes.js';
+import { DEFAULT_TYPES_DIR, writeTypes } from './types.js';
 
 const USAGE = `Usage:
   gx check <file-or-dir>... [--json] [--strict]
                                          Check .gx files and print problems
   gx compile <file-or-dir>... [--out <dir>] [--target gts|runtime] [--strict]
                                          Compile .gx files (next to each source, or into --out)
+  gx types [<dir>...] [--root <dir>] [--out <dir>]
+                                         Write .gx-types/ for Glint: precise types for .gx imports
   gx explain <CODE>                      Explain a diagnostic code, with examples
   gx explain                             List every code
 
@@ -56,6 +59,19 @@ function main(argv: string[]): number {
       return 1;
     }
     process.stdout.write(text + '\n');
+    return 0;
+  }
+  if (command === 'types') {
+    let root = process.cwd();
+    let outDir = DEFAULT_TYPES_DIR;
+    const dirs: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--root') root = resolve(rest[++i]);
+      else if (rest[i] === '--out') outDir = rest[++i];
+      else dirs.push(rest[i]);
+    }
+    const n = writeTypes(root, dirs.length ? dirs.map((d) => resolve(d)) : ['.'], outDir);
+    process.stderr.write(`Wrote types for ${n} .gx file${n === 1 ? '' : 's'} to ${relative(process.cwd(), resolve(root, outDir)) || '.'}\n`);
     return 0;
   }
   let out: string | null = null;

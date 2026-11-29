@@ -1,12 +1,24 @@
 {
   "extends": "@ember/app-tsconfig",
-  "include": ["app", "tests", "types"],
+  "include": [
+    "app",
+    "tests",
+    "types",
+    ".gx-types"
+  ],
   "compilerOptions": {
     "allowJs": true,
     "paths": {
-      "playground/tests/*": ["./tests/*"],
-      "playground/*": ["./app/*"],
-      "*": ["./types/*"]
+      "playground/tests/*": [
+        "./tests/*"
+      ],
+      "playground/*": [
+        "./app/*",
+        "./.gx-types/app/*"
+      ],
+      "*": [
+        "./types/*"
+      ]
     },
     "types": [
       "ember-source/types",
@@ -15,6 +27,10 @@
       "@glint/ember-tsc/types",
       "ember-scoped-css/types",
       "@emberscript/compiler/types"
+    ],
+    "rootDirs": [
+      ".",
+      ".gx-types"
     ]
   }
 }

@@ -1,6 +1,7 @@
-// Types for importing `.gx` files (with the Vite plugin) from TypeScript.
-// Add `"@emberscript/compiler/types"` to `compilerOptions.types`, or import
-// this file from a declarations file in your project.
+// Fallback types for importing `.gx` files (with the Vite plugin) from
+// TypeScript: used only for files with no generated types in `.gx-types/`
+// (see `gx types` and the plugin's `types` option), which carry the real
+// signature. Add `"@emberscript/compiler/types"` to `compilerOptions.types`.
 declare module '*.gx' {
   import type { ComponentLike } from '@glint/template';
 

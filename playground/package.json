@@ -26,7 +26,7 @@
     "lint:hbs:fix": "ember-template-lint . --fix",
     "lint:js": "eslint . --cache",
     "lint:js:fix": "eslint . --fix",
-    "lint:types": "ember-tsc --noEmit",
+    "lint:types": "gx types && ember-tsc --noEmit",
     "start": "vite",
     "test": "vite build --mode development && testem ci --port 0"
   },
