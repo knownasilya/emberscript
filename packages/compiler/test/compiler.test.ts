@@ -708,6 +708,17 @@ describe('gx fmt', () => {
   });
 });
 
+describe('nonEmpty', () => {
+  it('is a helper call in the template, so Glint narrows', () => {
+    const out = gts(comp('  source xs: string[] := []\n{#if nonEmpty(xs)}<p>{xs[0]}</p>{/if}'));
+    expect(out).toContain('{{#if (nonEmpty this.xs)}}');
+    expect(out).toMatch(/import \{[^}]*\bnonEmpty\b[^}]*\} from '@emberscript\/runtime'/);
+  });
+  it('works in code too', () => {
+    expect(gts(comp('  source xs: string[] := []\n  some = nonEmpty(xs)\n<p>{some}</p>'))).toContain('nonEmpty(this.xs)');
+  });
+});
+
 describe('cells and resources', () => {
   it('a top-level source is a shared cell', () => {
     const out = gts("export source n := 0\nexport default component A() {\n  <template><button {on \"click\" () => { n := n + 1 }}>{n}</button></template>\n}\n");

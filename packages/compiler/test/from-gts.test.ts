@@ -116,4 +116,41 @@ describe('gx from-gts', () => {
     expect(t.source).toContain('<h1>{@title}</h1>{yield}');
     expect(compile(t.source).diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
   });
+  it("keeps Glimmer's meaning of {{#if}} for arrays (an empty one is false)", () => {
+    const t = fromGts(`import Component from '@glimmer/component';
+import { tracked } from '@glimmer/tracking';
+type Tags = string[];
+interface Person { name: string; photos: string[] | null; spouse?: Person }
+interface Sig { Args: { people?: Person[]; title: string; tags: Tags; data: unknown } }
+export default class List extends Component<Sig> {
+  @tracked items: string[] = [];
+  @tracked open = false;
+  get names() { return this.items.map((i) => i.toUpperCase()); }
+  <template>
+    {{#if this.items}}items{{/if}}
+    {{#unless this.names}}none{{/unless}}
+    {{#if @people}}people{{/if}}
+    {{#if @tags}}tags{{/if}}
+    {{#if (and this.open @title)}}open{{/if}}
+    {{#if @data}}data{{/if}}
+    {{#each this.items as |item|}}{{#if item.length}}x{{/if}}{{/each}}
+    {{if this.items "some" "none"}}
+    {{#each @people as |p i|}}{{#if p.photos}}photos{{/if}}{{#if p.spouse.name}}married{{/if}}{{#if i}},{{/if}}{{/each}}
+  </template>
+}
+`, 'list.gts');
+    expect(t.source).toContain('{#if items.length}items{/if}');
+    expect(t.source).toContain('{#unless names.length}none{/unless}');
+    expect(t.source).toContain('{#if @people?.length}people{/if}');
+    expect(t.source).toContain('{#if @tags.length}tags{/if}');
+    expect(t.source).toContain('{#if open && @title}open{/if}');
+    expect(t.source).toContain('{#if nonEmpty(@data)}data{/if}');
+    expect(t.source).toContain('{#if item.length}x{/if}');
+    expect(t.source).toContain("{items.length ? 'some' : 'none'}");
+    // Loop variables and their properties are typed from the declarations.
+    expect(t.source).toContain('{#if p.photos?.length}photos{/if}');
+    expect(t.source).toContain('{#if p.spouse?.name}married{/if}');
+    expect(t.source).toContain('{#if i},{/if}');
+    expect(compile(t.source).diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+  });
 });

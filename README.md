@@ -153,6 +153,7 @@ It converts `@tracked` fields to sources, getters to equations, `@service` to `s
 - A `this.isSaving = true; try { … } finally { this.isSaving = false }` flag becomes `pending(save)`, and the `catch` becomes the action's.
 - Arguments copied in the constructor become `source x = @x`, which also follows later changes.
 - Locals that would shadow a member are renamed.
+- `{{#if x}}` keeps Glimmer's meaning, where an empty array is false. Arrays (from the declared types, including types imported from relative files) become `{#if x.length}`, values that can't be arrays stay as they are, and the rest become `{#if nonEmpty(x)}`.
 
 Anything it can't convert stays in `class { … }` or raw Glimmer, and it prints a note for each, so the result compiles and can be finished by hand. On the 94 components of a real Ember app, every converted file compiled, Glint passed and the app's rendering tests passed with all of them swapped in.
 
@@ -547,7 +548,7 @@ The view is a Glimmer template inside `<template>…</template>`, written with s
 | `class="a {expr} b"` | `class="a {{…}} b"` |
 | `<Child @name={v} @title="x" class="y">` | the same: `@`-attributes are arguments, the rest are HTML attributes for `...attributes` |
 | `...attributes` | `...attributes` (and sets the signature's `Element`) |
-| `{#if a} … {else if b} … {else} … {/if}` | `{{#if}}`, with JavaScript truthiness (`[]` is truthy) |
+| `{#if a} … {else if b} … {else} … {/if}` | `{{#if}}`, with JavaScript truthiness (`[]` is truthy). Write `{#if list.length}`, or `{#if nonEmpty(x)}` for Glimmer's (an empty array is false) |
 | `{#unless a} … {/unless}` | `{{#if}}` on `!a` |
 | `{#each list key="id" as \|item index\|} … {else} … {/each}` | `{{#each}}` |
 | `{#loading} … {else} … {/loading}` | `{{#if pending}} fallback {{else}} … {{/if}}` |
@@ -819,7 +820,6 @@ Roadmap:
 
 - A Glint language plugin that reads `.gx` directly, so editors show type errors on the `.gx` line without the types directory.
 - Editor support: a language server built from the compiler's diagnostics, and a syntax grammar.
-- `affects x` on an action, to refresh related queries after a mutation without an explicit `refresh(x)`.
 - Better type flow from request builders.
 
 ## License

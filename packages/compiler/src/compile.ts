@@ -54,6 +54,7 @@ const RESERVED = new Set([
 
 const RUNTIME_MODULE = '@emberscript/runtime';
 /** Runtime helpers that need WarpDrive; they live in their own entry point. */
+const UNALIASED_HELPERS = new Set(['nonEmpty']);
 const WARP_DRIVE_HELPERS = new Set(['request', 'requestState', 'save', 'create', 'destroy', 'guessField', 'storeFor']);
 
 interface RawDiag {
@@ -168,6 +169,9 @@ class ModuleGen {
 
   rt(name: string): string {
     const module = WARP_DRIVE_HELPERS.has(name) ? `${RUNTIME_MODULE}/warp-drive` : RUNTIME_MODULE;
+    // Built-ins also used in templates keep their name: Glint rejects
+    // template names that start with `__`.
+    if (UNALIASED_HELPERS.has(name)) return this.use(module, name);
     return this.use(module, name, `__${name}`);
   }
 
@@ -1409,6 +1413,16 @@ class ComponentGen {
       }
     }
 
+    // `nonEmpty(a.b)`: a helper call in the template, so Glint narrows `a.b`
+    // inside the block (it's a type guard).
+    if ((use === 'value' || use === 'cond') && ast?.type === 'CallExpression' && ast.callee.type === 'Identifier' && ast.callee.name === 'nonEmpty' && this.resolve('nonEmpty')?.kind === 'builtin' && ast.arguments.length === 1) {
+      const p = this.asPath(ast.arguments[0]);
+      if (p) {
+        const ne = this.m.use(RUNTIME_MODULE, 'nonEmpty');
+        this.templateScope.add(ne);
+        return res(`${ne} ${p}`, `(${ne} ${p})`);
+      }
+    }
     // `f(a.b, "x")` with a module function and plain arguments: a helper call in
     // the template, so it sees what an enclosing `{#if}` narrowed.
     if (use === 'value' && ast?.type === 'CallExpression' && ast.callee.type === 'Identifier' && ast.arguments.length) {

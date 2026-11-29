@@ -74,6 +74,7 @@ Members come before the `<template>`, which is last.
 | server data | `x = await service.call(…)` or `x = await request(findRecord(…))` |
 | a click, submit or other mutation | `action name() { … }`; add `affects list` to re-request data it changed |
 | a form field | `<input {bind x} />` (also checkboxes, radios with `value`, numbers, `<select>`, `<textarea>`) |
+| "is this list non-empty?" in `{#if}` | `{#if items.length}`: `.gx` uses JavaScript truthiness, so `[]` is truthy (`nonEmpty(x)` gives Glimmer's) |
 | a view per state of a union | `{#match status}{when "a"}…{when "b"}…{/match}`: without `{else}`, a missing case fails Glint |
 | an instant UI update, rolled back on failure | `guess x := …` inside an action |
 | search-as-you-type | `action search(q) restartable { await sleep(250); … signal … }` or `debounced(q, 250)` |

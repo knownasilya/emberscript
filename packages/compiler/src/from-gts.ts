@@ -45,6 +45,36 @@ const RESERVED = new Set(['args', 'store', 'router']);
 
 type Kind = 'source' | 'equation' | 'service' | 'action' | 'raw' | 'fn';
 
+/** A declared type (a Babel TS type node) and whether it can be missing. */
+interface TypeRef {
+  node: any;
+  optional: boolean;
+}
+
+/** Stands for `number` (an `{{#each}}` index). */
+const NUMBER = { type: 'TSNumberKeyword' };
+
+/** For `{{#if x}}`: whether `x` is an array (empty is false in Glimmer), never one, or unknown. */
+type Shape = 'array' | 'nullable-array' | 'scalar' | 'unknown';
+
+/** Splits a type at its top-level `|`. */
+function splitUnion(t: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = '';
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if ('<([{'.includes(ch)) depth++;
+    else if ('>)]}'.includes(ch) && !(ch === '>' && t[i - 1] === '=')) depth--;
+    if (ch === '|' && depth === 0) {
+      if (cur.trim()) out.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+
 interface Member {
   name: string;
   kind: Kind;
@@ -69,7 +99,7 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
   js += slice(last, bytes.length);
 
   const ast: any = babelParse(js, { sourceType: 'module', plugins: ['typescript', 'decorators-legacy'], errorRecovery: true });
-  const text = (n: any) => js.slice(n.start, n.end);
+  const text = (n: any) => (n.__source ?? js).slice(n.start, n.end);
   const out: string[] = [];
   const components: string[] = [];
   const templateOnly = new Map<string, number>(); // name → index in components
@@ -88,6 +118,42 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
     if (d?.type === 'TSTypeAliasDeclaration') interfaces.set(d.id.name, d);
   }
   const usedForSignature = new Set<string>();
+  // Interfaces and type aliases imported from relative files, so conditions
+  // can see whether their properties are arrays. Their AST nodes carry their
+  // own source for `text()`.
+  for (const st of ast.program.body) {
+    if (st.type !== 'ImportDeclaration' || !st.source.value.startsWith('.')) continue;
+    const base = filename.replace(/[^/]+$/, '') + st.source.value;
+    for (const ext of ['.ts', '.d.ts', '.gts', '/index.ts', '']) {
+      let code: string;
+      try {
+        code = readFileSync(base + ext, 'utf8');
+      } catch {
+        continue;
+      }
+      if (/\.gts$/.test(base + ext)) break;
+      try {
+        const other: any = babelParse(code, { sourceType: 'module', plugins: ['typescript', 'decorators-legacy'], errorRecovery: true });
+        const found = new Map<string, any>();
+        for (const o of other.program.body) {
+          const d = o.type === 'ExportNamedDeclaration' ? o.declaration : o;
+          if (d?.type === 'TSInterfaceDeclaration' || d?.type === 'TSTypeAliasDeclaration') {
+            tagSource(d, code);
+            found.set(d.id.name, d);
+          }
+        }
+        for (const sp of st.specifiers) {
+          const imported = sp.type === 'ImportSpecifier' ? (sp.imported.name ?? sp.imported.value) : null;
+          if (imported && found.has(imported) && !interfaces.has(sp.local.name)) interfaces.set(sp.local.name, found.get(imported));
+        }
+        // Their own references (interface Profile { church: Church }) resolve too.
+        for (const [n, d] of found) if (!interfaces.has(n)) interfaces.set(n, d);
+      } catch {
+        // Not parseable: its types stay unknown.
+      }
+      break;
+    }
+  }
   // Helpers made with `helper()` aren't plain functions: they stay as Glimmer.
   const glimmerHelpers = new Set<string>();
   for (const st of ast.program.body) {
@@ -229,7 +295,126 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
 
   // -------------------------------------------------------------------------
 
-  function signatureArgs(sigType: any): { name: string; optional: boolean; type: string }[] {
+  function argShape(a: { optional: boolean; type: string }): Shape {
+    const shape = shapeOfType(a.type);
+    return a.optional && shape === 'array' ? 'nullable-array' : shape;
+  }
+
+  /** Whether a declared type is an array, never one, or can't be told. */
+  function shapeOfType(t: string, depth = 0): Shape {
+    const parts = splitUnion(t.trim());
+    let arrays = 0;
+    let nullish = 0;
+    for (const raw of parts) {
+      const p = raw.trim().replace(/^\(|\)$/g, '');
+      if (/^(null|undefined|void)$/.test(p)) nullish++;
+      else if (/\[\]$/.test(p) || /^(Readonly)?Array</.test(p) || /^readonly .*\[\]$/.test(p) || /^\[.*\]$/.test(p)) arrays++;
+      else if (/^(any|unknown|object|never)$/.test(p) || /^[A-Z]$/.test(p)) return 'unknown';
+      else if (/^(string|number|boolean|bigint|symbol|true|false|Date|RegExp|Function|Promise<.*>|Map<.*>|Set<.*>|WeakMap<.*>|Record<.*>|HTMLElement|Element)$/.test(p)) continue;
+      else if (/^(['"`]).*\1$/.test(p) || /^-?\d/.test(p) || /^\{[\s\S]*\}$/.test(p) || /=>/.test(p)) continue;
+      else {
+        // A named type: an interface is an object; a type alias is looked up.
+        const name = /^([A-Za-z_$][\w$]*)$/.exec(p)?.[1];
+        const decl = name ? interfaces.get(name) : null;
+        if (decl?.type === 'TSInterfaceDeclaration') continue;
+        if (decl?.type === 'TSTypeAliasDeclaration' && depth < 5) {
+          const inner = shapeOfType(text(decl.typeAnnotation), depth + 1);
+          if (inner === 'unknown') return 'unknown';
+          if (inner !== 'scalar') arrays++;
+          if (inner === 'nullable-array') nullish++;
+          continue;
+        }
+        return 'unknown';
+      }
+    }
+    if (!arrays) return 'scalar';
+    if (arrays + nullish !== parts.length) return 'unknown';
+    return nullish ? 'nullable-array' : 'array';
+  }
+
+  function shapeOfValue(v: any): Shape {
+    if (!v) return 'unknown';
+    switch (v.type) {
+      case 'ArrayExpression':
+        return 'array';
+      case 'StringLiteral':
+      case 'NumericLiteral':
+      case 'BooleanLiteral':
+      case 'NullLiteral':
+      case 'TemplateLiteral':
+      case 'ObjectExpression':
+      case 'ArrowFunctionExpression':
+      case 'FunctionExpression':
+        return 'scalar';
+      case 'NewExpression':
+        return v.callee.type === 'Identifier' && /^(Map|Set|Date|WeakMap|URL|RegExp)$/.test(v.callee.name) ? 'scalar' : 'unknown';
+      case 'UnaryExpression':
+        return v.operator === '!' || v.operator === 'typeof' ? 'scalar' : 'unknown';
+      case 'BinaryExpression':
+        return /^(===|!==|==|!=|<|>|<=|>=|instanceof|in|-|\*|\/|%)$/.test(v.operator) ? 'scalar' : 'unknown';
+      case 'TSAsExpression':
+      case 'TSSatisfiesExpression':
+        return shapeOfType(text(v.typeAnnotation));
+      case 'LogicalExpression':
+      case 'ConditionalExpression': {
+        const sides = v.type === 'LogicalExpression' ? [v.left, v.right] : [v.consequent, v.alternate];
+        const shapes = sides.map(shapeOfValue);
+        if (shapes.every((x: Shape) => x === 'scalar')) return 'scalar';
+        if (shapes.every((x: Shape) => x === 'array')) return 'array';
+        return 'unknown';
+      }
+      case 'CallExpression':
+        return v.callee.type === 'MemberExpression' && /^(filter|map|slice|concat|flatMap|sort|toSorted|reverse)$/.test(v.callee.property?.name ?? '') ? 'array' : 'unknown';
+      case 'MemberExpression':
+        return v.property?.name === 'length' ? 'scalar' : 'unknown';
+      default:
+        return 'unknown';
+    }
+  }
+
+  /** Resolves a named type to its declaration's type, dropping `null`/`undefined` (Glimmer paths are null-safe). */
+  function resolveType(node: any, depth = 0): any {
+    if (!node || depth > 6) return null;
+    if (node.type === 'TSParenthesizedType') return resolveType(node.typeAnnotation, depth + 1);
+    if (node.type === 'TSUnionType') {
+      const rest = node.types.filter((t: any) => !['TSNullKeyword', 'TSUndefinedKeyword', 'TSVoidKeyword'].includes(t.type));
+      return rest.length === 1 ? resolveType(rest[0], depth + 1) : null;
+    }
+    if (node.type === 'TSTypeReference' && node.typeName.type === 'Identifier') {
+      const decl = interfaces.get(node.typeName.name);
+      if (decl?.type === 'TSTypeAliasDeclaration') return resolveType(decl.typeAnnotation, depth + 1);
+      if (decl?.type === 'TSInterfaceDeclaration') return decl;
+      return node; // Array<T>, imported types, …
+    }
+    return node;
+  }
+
+  /** The declared type of `property` on `owner`, if it can be read in this file. */
+  function propertyType(owner: TypeRef | null, property: string): TypeRef | null {
+    const t = resolveType(owner?.node);
+    const members = t?.type === 'TSInterfaceDeclaration' ? t.body.body : t?.type === 'TSTypeLiteral' ? t.members : null;
+    const m = members?.find((x: any) => x.type === 'TSPropertySignature' && (x.key.name ?? x.key.value) === property);
+    if (!m?.typeAnnotation) return null;
+    return { node: m.typeAnnotation.typeAnnotation, optional: !!m.optional || !!owner?.optional };
+  }
+
+  /** The element type of an array type. */
+  function elementType(list: TypeRef | null): TypeRef | null {
+    const t = resolveType(list?.node);
+    if (t?.type === 'TSArrayType') return { node: t.elementType, optional: false };
+    if (t?.type === 'TSTypeReference' && /^(Readonly)?Array$/.test(t.typeName.name) && t.typeParameters?.params?.[0]) return { node: t.typeParameters.params[0], optional: false };
+    if (t?.type === 'TSTypeOperator' && t.typeAnnotation?.type === 'TSArrayType') return { node: t.typeAnnotation.elementType, optional: false };
+    return null;
+  }
+
+  function shapeOfRef(r: TypeRef | null): Shape {
+    if (!r) return 'unknown';
+    if (r.node === NUMBER) return 'scalar';
+    const shape = shapeOfType(text(r.node));
+    return r.optional && shape === 'array' ? 'nullable-array' : shape;
+  }
+
+  function signatureArgs(sigType: any): { name: string; optional: boolean; type: string; node?: any }[] {
     // `Component<Sig>`: Sig is an interface/type with `Args`, or the args directly.
     const resolve = (t: any): any => {
       if (t?.type === 'TSTypeReference' && interfaces.has(t.typeName.name)) {
@@ -250,7 +435,7 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
     if (!argsType) return [];
     return argsType.members
       .filter((m: any) => m.type === 'TSPropertySignature')
-      .map((m: any) => ({ name: m.key.name ?? m.key.value, optional: !!m.optional, type: m.typeAnnotation ? text(m.typeAnnotation.typeAnnotation) : 'unknown' }));
+      .map((m: any) => ({ name: m.key.name ?? m.key.value, optional: !!m.optional, type: m.typeAnnotation ? text(m.typeAnnotation.typeAnnotation) : 'unknown', node: m.typeAnnotation?.typeAnnotation ?? null }));
   }
 
   function convertClass(cls: any, { isDefault, exported }: { isDefault: boolean; exported: boolean }): string {
@@ -418,7 +603,37 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
       const fn = m.type === 'ClassMethod' ? m : m.value?.params ? m.value : null;
       if (m.key?.name && fn?.params) arity.set(m.key.name, fn.params.length);
     }
-    if (template !== null) parts.push(`<template>\n${convertTemplate(tplText[template], { kinds, rename, pendingFlags, arity })}\n</template>`);
+    // What each member and argument is, for `{{#if}}` conditions.
+    const shapes = new Map<string, Shape>(args.map((a) => [`@${a.name}`, argShape(a)]));
+    for (const m of cls.body.body) {
+      const key = m.key?.name;
+      if (!key) continue;
+      const kind = kinds.get(key);
+      if (pendingFlags.has(key)) shapes.set(key, 'scalar');
+      else if (kind === 'service' || kind === 'action' || kind === 'fn') shapes.set(key, 'scalar');
+      else if (m.type === 'ClassProperty') shapes.set(key, m.typeAnnotation ? shapeOfType(text(m.typeAnnotation.typeAnnotation)) : shapeOfValue(m.value));
+      else if (m.type === 'ClassMethod' && m.kind === 'get') {
+        // Without a return type: what every `return` gives.
+        const rets: any[] = [];
+        walkAst(m.body, (n: any) => {
+          if (n.type === 'ReturnStatement') rets.push(n.argument);
+          return !/Function/.test(n.type);
+        });
+        const each = rets.map(shapeOfValue);
+        const inferred: Shape = !each.length ? 'unknown' : each.every((x) => x === 'scalar') ? 'scalar' : each.every((x) => x === 'array') ? 'array' : 'unknown';
+        shapes.set(key, m.returnType ? shapeOfType(text(m.returnType.typeAnnotation)) : inferred);
+      }
+    }
+    for (const flag of pendingFlags.keys()) shapes.set(flag, 'scalar');
+    // Declared types, to look into properties (`{{#if this.user.photos}}`).
+    const types = new Map<string, TypeRef>(args.filter((a) => a.node).map((a) => [`@${a.name}`, { node: a.node, optional: a.optional }]));
+    for (const m of cls.body.body) {
+      const key = m.key?.name;
+      if (!key) continue;
+      const node = m.type === 'ClassProperty' ? m.typeAnnotation?.typeAnnotation : m.type === 'ClassMethod' && m.kind === 'get' ? m.returnType?.typeAnnotation : null;
+      if (node) types.set(key, { node, optional: false });
+    }
+    if (template !== null) parts.push(`<template>\n${convertTemplate(tplText[template], { kinds, rename, pendingFlags, arity, shapes, types })}\n</template>`);
     else notes.push('no <template> found');
     return `${head}\n${parts.join('\n\n')}\n}`;
 
@@ -650,9 +865,11 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
     }
   }
 
-  function convertTemplateOnly(name: string, index: number, isDefault: boolean, exported: boolean, args: { name: string; optional: boolean; type: string }[] = []): string {
+  function convertTemplateOnly(name: string, index: number, isDefault: boolean, exported: boolean, args: { name: string; optional: boolean; type: string; node?: any }[] = []): string {
     generatedSignatures.add(`${name}Signature`);
-    const tpl = convertTemplate(tplText[index], { kinds: new Map(), rename: new Map(), pendingFlags: new Map(), arity: moduleArity });
+    const shapes = new Map<string, Shape>(args.map((a) => [`@${a.name}`, argShape(a)]));
+    const types = new Map<string, TypeRef>(args.filter((a) => a.node).map((a) => [`@${a.name}`, { node: a.node, optional: a.optional }]));
+    const tpl = convertTemplate(tplText[index], { kinds: new Map(), rename: new Map(), pendingFlags: new Map(), arity: moduleArity, shapes, types });
     // Arguments used but not declared get `unknown`.
     const used = new Set([...tpl.matchAll(/@([A-Za-z_$][\w$]*)/g)].map((m) => m[1]));
     for (const a of args) used.delete(a.name);
@@ -662,7 +879,7 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
     return `${head}\n<template>\n${tpl}\n</template>\n}`;
   }
 
-  function convertTemplate(src: string, ctx: { kinds: Map<string, Kind>; rename: Map<string, string>; pendingFlags: Map<string, string>; arity: Map<string, number> }): string {
+  function convertTemplate(src: string, ctx: { kinds: Map<string, Kind>; rename: Map<string, string>; pendingFlags: Map<string, string>; arity: Map<string, number>; shapes: Map<string, Shape>; types: Map<string, TypeRef> }): string {
     let tpl: any;
     try {
       tpl = preprocess(src, { mode: 'codemod' });
@@ -670,6 +887,7 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
       notes.push(`the template didn't parse as Glimmer (${(e as Error).message.split('\n')[0]}); it is kept as raw Glimmer`);
       return `{{!-- TODO: convert --}}\n${src}`;
     }
+    let arrayChecks = 0;
     const lines = src.split('\n');
     const original = (loc: any) => {
       const s = loc.start;
@@ -678,6 +896,27 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
       return [lines[s.line - 1].slice(s.column), ...lines.slice(s.line, e.line - 1), lines[e.line - 1].slice(0, e.column)].join('\n');
     };
     const locals: string[][] = [];
+    const localTypes: Map<string, TypeRef | null>[] = [];
+    const localType = (n: string): TypeRef | null => {
+      for (let i = localTypes.length - 1; i >= 0; i--) if (localTypes[i].has(n)) return localTypes[i].get(n)!;
+      return null;
+    };
+    const typeOfPath = (p: any): TypeRef | null => {
+      let t: TypeRef | null;
+      let tail: string[];
+      if (p.head.type === 'ThisHead') {
+        t = ctx.types.get(p.tail[0]) ?? null;
+        tail = p.tail.slice(1);
+      } else if (p.head.type === 'AtHead') {
+        t = ctx.types.get(`@${p.head.name.replace(/^@/, '')}`) ?? null;
+        tail = p.tail;
+      } else {
+        t = localType(p.head.name);
+        tail = p.tail;
+      }
+      for (const seg of tail) t = t ? propertyType(t, seg) : null;
+      return t;
+    };
     const isLocal = (n: string) => locals.some((l) => l.includes(n));
 
     const path = (p: any, nullSafe = true): string => {
@@ -705,6 +944,47 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
       }, base);
 
     const BIN: Record<string, string> = { eq: '===', neq: '!==', gt: '>', gte: '>=', lt: '<', lte: '<=' };
+
+    // A condition, keeping Glimmer's truthiness (an empty array is false):
+    // `items.length` for arrays, as is for values that can't be arrays, and
+    // `nonEmpty(x)` where it can't be told.
+    const shapeOfPath = (p: any): Shape => {
+      if (p.head.type === 'ThisHead' && p.tail.length === 1) return ctx.shapes.get(p.tail[0]) ?? 'unknown';
+      if (p.head.type === 'AtHead' && p.tail.length === 0) return ctx.shapes.get(`@${p.head.name.replace(/^@/, '')}`) ?? 'unknown';
+      // `.length` is a number; anything else from its declared type, if known.
+      if (p.tail[p.tail.length - 1] === 'length') return 'scalar';
+      if (p.head.type === 'VarHead' && p.tail.length === 0 && localType(p.head.name)?.node === NUMBER) return 'scalar';
+      return shapeOfRef(typeOfPath(p));
+    };
+    const cond = (e: any): string => {
+      if (e.type === 'PathExpression') {
+        const p = path(e);
+        switch (shapeOfPath(e)) {
+          case 'scalar':
+            return p;
+          case 'array':
+            return `${p}.length`;
+          case 'nullable-array':
+            return `${p}?.length`;
+          default:
+            arrayChecks++;
+            return `nonEmpty(${p})`;
+        }
+      }
+      if (e.type === 'SubExpression' && e.path.type === 'PathExpression' && e.path.head.type === 'VarHead' && e.path.tail.length === 0) {
+        const name = e.path.head.name;
+        if (name === 'not' && e.params.length === 1) {
+          const c = cond(e.params[0]);
+          return `!${/^[\w$.?@]+$/.test(c) ? c : `(${c})`}`;
+        }
+        if ((name === 'and' || name === 'or') && e.params.length >= 2) return `(${e.params.map(cond).join(name === 'and' ? ' && ' : ' || ')})`;
+        if (BIN[name] || name === 'has-block') return expr(e);
+        if (name === 'if' || name === 'unless') return expr(e);
+        arrayChecks++;
+        return `nonEmpty(${unwrap(expr(e))})`;
+      }
+      return expr(e);
+    };
     const expr = (e: any): string => {
       switch (e.type) {
         case 'PathExpression':
@@ -736,7 +1016,8 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
       if (name === 'not' && ps.length === 1) return `!${/^[\w$.?@]+$/.test(ps[0]) ? ps[0] : `(${ps[0]})`}`;
       if (name === 'and' || name === 'or') return wrap(ps.join(name === 'and' ? ' && ' : ' || '));
       if ((name === 'if' || name === 'unless') && ps.length >= 2) {
-        const c = name === 'if' ? ps[0] : `!(${ps[0]})`;
+        const c0 = cond(e.params[0]);
+        const c = name === 'if' ? c0 : `!(${c0})`;
         return wrap(`${c} ? ${ps[1]} : ${ps[2] ?? "''"}`);
       }
       if (name === 'concat') return `\`${e.params.map((p: any) => (p.type === 'StringLiteral' ? p.value.replace(/[`$\\]/g, '\\$&') : `\${${expr(p)}}`)).join('')}\``;
@@ -851,7 +1132,9 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
           const open = `<${n.tag}${[...attrs, ...mods].map((x) => `${sep}${x}`).join('')}${bp}${multi ? '\n' : ''}`;
           if (n.selfClosing || (!n.children.length && /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/.test(n.tag))) return `${open} />`;
           locals.push(params);
+          localTypes.push(new Map(params.map((p) => [p, null])));
           const inner = n.tag === 'style' || n.tag === 'pre' ? n.children.map((c: any) => (c.type === 'TextNode' ? c.chars : node(c))).join('') : nodes(n.children);
+          localTypes.pop();
           locals.pop();
           return `${open}>${inner}</${n.tag}>`;
         }
@@ -860,7 +1143,14 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
           const params: string[] = n.program.blockParams ?? [];
           const body = () => {
             locals.push(params);
+            const lt = new Map<string, TypeRef | null>();
+            if (name === 'each' && n.params[0]?.type === 'PathExpression') {
+              lt.set(params[0], elementType(typeOfPath(n.params[0])));
+              if (params[1]) lt.set(params[1], { node: NUMBER, optional: false });
+            } else for (const p of params) lt.set(p, null);
+            localTypes.push(lt);
             const b = nodes(n.program.body);
+            localTypes.pop();
             locals.pop();
             return b;
           };
@@ -870,10 +1160,10 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
               const c = n.inverse.body[0];
               const cname = c.path.head?.name;
               if (cname === 'if' || cname === 'unless') {
-                const cond = cname === 'if' ? unwrap(expr(c.params[0])) : `!(${expr(c.params[0])})`;
+                const condText = cname === 'if' ? unwrap(cond(c.params[0])) : `!(${cond(c.params[0])})`;
                 // Recurse with the chained block's own inverse.
                 const rest = convertChain(c, chainKw);
-                return `{else if ${cond}}${rest}`;
+                return `{else if ${condText}}${rest}`;
               }
             }
             return `{else}${nodes(n.inverse.body)}`;
@@ -885,8 +1175,8 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
             if (!c.inverse) return bodyText;
             if (c.inverse.chained && c.inverse.body.length === 1 && c.inverse.body[0].type === 'BlockStatement' && ['if', 'unless'].includes(c.inverse.body[0].path.head?.name)) {
               const cc = c.inverse.body[0];
-              const cond = cc.path.head.name === 'if' ? unwrap(expr(cc.params[0])) : `!(${expr(cc.params[0])})`;
-              return `${bodyText}{else if ${cond}}${convertChain(cc, chainKw)}`;
+              const condText = cc.path.head.name === 'if' ? unwrap(cond(cc.params[0])) : `!(${cond(cc.params[0])})`;
+              return `${bodyText}{else if ${condText}}${convertChain(cc, chainKw)}`;
             }
             return `${bodyText}{else}${nodes(c.inverse.body)}`;
           };
@@ -897,7 +1187,7 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
             return `{{#${name} ${cond}}}${body()}${n.inverse ? `{{else}}${nodes(n.inverse.body)}` : ''}{{/${name}}}`;
           }
           if ((name === 'if' || name === 'unless') && n.params.length === 1) {
-            return `{#${name} ${unwrap(expr(n.params[0]))}}${body()}${inverse(name)}{/${name}}`;
+            return `{#${name} ${unwrap(cond(n.params[0]))}}${body()}${inverse(name)}{/${name}}`;
           }
           if (name === 'each' && n.params.length === 1 && params.length) {
             const key = n.hash.pairs.find((p: any) => p.key === 'key');
@@ -914,7 +1204,11 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
           return original(n.loc);
       }
     };
-    return nodes(tpl.body).replace(/^\n+|\s+$/g, '');
+    const converted = nodes(tpl.body).replace(/^\n+|\s+$/g, '');
+    if (arrayChecks) {
+      notes.push(`${arrayChecks} condition(s) use \`nonEmpty(…)\`, which keeps Glimmer's meaning (an empty array is false); where the value is never an array, a plain condition reads better`);
+    }
+    return converted;
   }
 }
 
@@ -936,6 +1230,18 @@ function patternNames(p: any): string[] {
       return patternNames(p.parameter);
     default:
       return [];
+  }
+}
+
+/** Marks every node under `node` as coming from `source` (for `text()`). */
+function tagSource(node: any, source: string): void {
+  if (!node || typeof node !== 'object') return;
+  if (typeof node.type === 'string') Object.defineProperty(node, '__source', { value: source, enumerable: false });
+  for (const key of Object.keys(node)) {
+    if (key === 'loc') continue;
+    const v = node[key];
+    if (Array.isArray(v)) for (const c of v) tagSource(c, source);
+    else if (v && typeof v === 'object' && typeof v.type === 'string') tagSource(v, source);
   }
 }
 

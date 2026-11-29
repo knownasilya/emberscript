@@ -161,6 +161,17 @@ export function truthy<T>(v: T): v is Exclude<T, null | undefined | false | 0 | 
   return !!v;
 }
 
+/**
+ * Glimmer's truthiness, for `nonEmpty(x)`: JavaScript's, except that an
+ * empty array is false (and an object's `isTruthy`, as on Ember proxies,
+ * decides for it). What `{{#if x}}` means in a `.gts` template.
+ */
+export function nonEmpty<T>(v: T): v is Exclude<T, null | undefined | false | 0 | ''> {
+  if (Array.isArray(v)) return v.length > 0;
+  if (v && typeof v === 'object' && 'isTruthy' in v && typeof (v as { isTruthy: unknown }).isTruthy === 'boolean') return (v as { isTruthy: boolean }).isTruthy;
+  return !!v;
+}
+
 // ---------------------------------------------------------------------------
 // Effects
 

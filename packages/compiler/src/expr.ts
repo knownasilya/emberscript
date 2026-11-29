@@ -27,7 +27,7 @@ export interface Binding {
 /** Stands in for `@` in argument names while Babel parses the code. */
 const ARG = '\u00aa';
 
-export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate', 'debounced', 'signal', 'sleep', 'hasBlock', 'use']);
+export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate', 'debounced', 'signal', 'sleep', 'hasBlock', 'use', 'nonEmpty']);
 
 /** Router built-ins: reactive reads, and `navigate` (a transition, so I/O). */
 const ROUTER_BUILTINS = new Set(['urlFor', 'isActive', 'navigate']);
@@ -471,6 +471,14 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
         }
         if (name === 'hasBlock') {
           report('HAS_BLOCK_IN_CODE', '`hasBlock(…)` only works directly in the template, e.g. `{#if hasBlock("icon")}`', node);
+          return;
+        }
+        if (name === 'nonEmpty') {
+          // Glimmer's truthiness: like JavaScript's, but an empty array is false.
+          if (node.arguments.length !== 1) report('NON_EMPTY_ARGS', '`nonEmpty(x)` takes one value', node);
+          result.runtime.add('nonEmpty');
+          // `nonEmpty` is imported under its own name (a reserved built-in).
+          for (const a of node.arguments) visit(a, scope, fnDepth);
           return;
         }
         if (name === 'sleep') {
