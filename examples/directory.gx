@@ -32,6 +32,7 @@ export default component Directory() {
       <input type="search" placeholder="Search churches" value={query}
         {on "input" (e: Event) => search((e.target as HTMLInputElement).value)} />
       <p class="muted">{pending(search) ? 'Searching…' : `${results.length} found`}</p>
+      {#if failure(search)}<p class="error">Search failed: {failure(search)?.message}</p>{/if}
       <ul>
         {#each results key="id" as |church|}
           <li>{church.name} <span class="muted">· {church.city}</span></li>

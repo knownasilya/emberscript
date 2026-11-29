@@ -3,11 +3,18 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from 'n
 import { dirname, join, relative, resolve } from 'node:path';
 import { compile } from './compile.js';
 import { formatDiagnostic } from './format.js';
+import { CODES, explain } from './codes.js';
 
 const USAGE = `Usage:
-  gx check <file-or-dir>...              Check .gx files and print problems
-  gx compile <file-or-dir>... [--out <dir>] [--target gts|runtime]
+  gx check <file-or-dir>... [--json] [--strict]
+                                         Check .gx files and print problems
+  gx compile <file-or-dir>... [--out <dir>] [--target gts|runtime] [--strict]
                                          Compile .gx files (next to each source, or into --out)
+  gx explain <CODE>                      Explain a diagnostic code, with examples
+  gx explain                             List every code
+
+  --json     Print diagnostics as JSON (one array), for tools and agents
+  --strict   Treat the escape hatches ({{…}} raw Glimmer, class { … }) as errors
 `;
 
 function collect(paths: string[]): { file: string; base: string }[] {
@@ -37,11 +44,30 @@ function main(argv: string[]): number {
     process.stdout.write(USAGE);
     return command ? 0 : 1;
   }
+  if (command === 'explain') {
+    const code = rest[0];
+    if (!code) {
+      for (const [c, info] of Object.entries(CODES)) process.stdout.write(`${c.padEnd(32)} ${info.title}\n`);
+      return 0;
+    }
+    const text = explain(code.toUpperCase());
+    if (!text) {
+      process.stderr.write(`No explanation for ${code}. Run \`gx explain\` to list the codes.\n`);
+      return 1;
+    }
+    process.stdout.write(text + '\n');
+    return 0;
+  }
   let out: string | null = null;
   let target: 'gts' | 'runtime' = 'gts';
+  let json = false;
+  let strict = false;
   const paths: string[] = [];
+  const all: unknown[] = [];
   for (let i = 0; i < rest.length; i++) {
-    if (rest[i] === '--out') out = rest[++i];
+    if (rest[i] === '--json') json = true;
+    else if (rest[i] === '--strict') strict = true;
+    else if (rest[i] === '--out') out = rest[++i];
     else if (rest[i] === '--target') target = rest[++i] as 'gts' | 'runtime';
     else paths.push(rest[i]);
   }
@@ -55,9 +81,10 @@ function main(argv: string[]): number {
   for (const { file, base } of files) {
     const source = readFileSync(file, 'utf8');
     const name = relative(process.cwd(), file);
-    const result = compile(source, { filename: name, target });
+    const result = compile(source, { filename: name, target, strict });
     for (const d of result.diagnostics) {
-      process.stderr.write(formatDiagnostic(d, source, name) + '\n\n');
+      if (json) all.push({ file: name, ...d, title: CODES[d.code]?.title, explanation: CODES[d.code]?.why, fix: CODES[d.code]?.good });
+      else process.stderr.write(formatDiagnostic(d, source, name) + '\n\n');
       if (d.severity === 'error') errors++;
       else warnings++;
     }
@@ -70,7 +97,8 @@ function main(argv: string[]): number {
     }
   }
   const summary = `${files.length} file${files.length === 1 ? '' : 's'}: ${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}`;
-  process.stderr.write(summary + '\n');
+  if (json) process.stdout.write(JSON.stringify(all, null, 2) + '\n');
+  else process.stderr.write(summary + '\n');
   return errors ? 1 : 0;
 }
 

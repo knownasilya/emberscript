@@ -18,6 +18,7 @@ export default component Home() {
     {#errored}
       {#loading}
         <button {on "click" () => readLatest()}>Read the latest post</button>
+        {#if failure(readLatest)}<p class="error">{failure(readLatest)?.message}</p>{/if}
       {else}
         <p>…</p>
       {/loading}

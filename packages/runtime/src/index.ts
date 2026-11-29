@@ -412,7 +412,10 @@ export function action<A extends unknown[], R>(
     }
   };
   return (...args: A) => {
-    const promise = start(...args);
+    // Start on the next microtask, never inside the caller: an action called
+    // while Ember is rendering (from a modifier, say) can then write state
+    // that the render has already read, which Ember otherwise rejects.
+    const promise = Promise.resolve().then(() => start(...args));
     // Event handlers call actions without awaiting them. Report the failure
     // here instead of as an unhandled rejection; `await`ing callers still get it.
     promise.catch((e) => console.error(`EmberScript: action \`${name}\` failed`, e));

@@ -238,6 +238,18 @@ class Parser {
     const { name, end: nameEnd } = this.ident(i, 'a component name');
     if (!/^[A-Z]/.test(name)) this.fail('COMPONENT_NAME', `component names start with a capital letter: \`${name}\``, nameStart, nameEnd);
     i = skipTrivia(src, nameEnd);
+    let typeParams: string | null = null;
+    if (src[i] === '<') {
+      let depth = 0;
+      let k = i;
+      for (; k < src.length; k++) {
+        if (src[k] === '<') depth++;
+        else if (src[k] === '>' && src[k - 1] !== '=' && --depth === 0) break;
+      }
+      if (k >= src.length) this.fail('EXPECTED', 'expected `>` to close the type parameters', i);
+      typeParams = src.slice(i + 1, k).trim();
+      i = skipTrivia(src, k + 1);
+    }
     const args: ArgDecl[] = [];
     if (src[i] === '(') {
       const pEnd = skipBalanced(src, i);
@@ -270,6 +282,7 @@ class Parser {
       exported,
       isDefault,
       args,
+      typeParams,
       members,
       view,
       span: { start, end: end + 1 },
@@ -282,6 +295,7 @@ class Parser {
     const ch = src[j];
     if (ch === '}' || src.startsWith('<template', j)) return true;
     for (const w of ['source', 'action', 'effect', 'machine', 'service']) if (wordAt(src, j, w)) return true;
+    if (wordAt(src, j, 'class') && src[skipTrivia(src, j + 5)] === '{') return true;
     const name = readIdent(src, j);
     if (!name) return false;
     const k = skipInlineTrivia(src, j + name.length);
@@ -320,7 +334,11 @@ class Parser {
       let m: Member;
       if (wordAt(src, i, 'source')) m = this.source(i);
       else if (wordAt(src, i, 'action')) m = this.action(i);
-      else if (wordAt(src, i, 'effect')) m = this.effect(i);
+      else if (wordAt(src, i, 'class') && src[skipTrivia(src, i + 5)] === '{') {
+        const open = skipTrivia(src, i + 5);
+        const end = skipBalanced(src, open);
+        m = { kind: 'class', body: { text: src.slice(open + 1, end - 1), start: open + 1 }, span: { start: i, end } };
+      } else if (wordAt(src, i, 'effect')) m = this.effect(i);
       else if (wordAt(src, i, 'service') && /^service\s+[A-Za-z_$]/.test(src.slice(i, i + 40))) m = this.service(i);
       else if (wordAt(src, i, 'machine') && /^machine\s+[A-Za-z_$]/.test(src.slice(i, i + 40))) m = this.machine(i);
       else if (readIdent(src, i)) m = this.equation(i);
@@ -555,6 +573,16 @@ class Parser {
         i = el.span.end;
         continue;
       }
+      if (ch === '{' && src[i + 1] === '{') {
+        if (this.isControl(i)) {
+          if (inBlock && !closeTag) return { nodes, end: i };
+          this.fail('UNEXPECTED_BLOCK_TAG', `unexpected \`${src.slice(i, rawEnd(src, i))}\``, i, rawEnd(src, i));
+        }
+        const r = this.raw(i);
+        if (r.node) nodes.push(r.node);
+        i = r.end;
+        continue;
+      }
       if (ch === '{') {
         if (this.isControl(i)) {
           if (inBlock && !closeTag) return { nodes, end: i };
@@ -583,8 +611,47 @@ class Parser {
 
   /** True if a `{else …}` or `{/…}` tag starts at `i`. */
   private isControl(i: number): boolean {
-    const j = skipTrivia(this.src, i + 1);
+    const j = skipTrivia(this.src, i + (this.src[i + 1] === '{' ? 2 : 1));
     return this.src[j] === '/' || wordAt(this.src, j, 'else');
+  }
+
+  /** `{{…}}` in content: a comment, a raw Glimmer block, or a raw mustache. */
+  private raw(start: number): { node: MarkupNode | null; end: number } {
+    const src = this.src;
+    if (src.startsWith('{{!--', start)) {
+      const e = src.indexOf('--}}', start);
+      if (e === -1) this.fail('UNTERMINATED_COMMENT', 'unterminated `{{!-- … --}}` comment', start);
+      return { node: null, end: e + 4 };
+    }
+    const end = rawEnd(src, start);
+    if (src[start + 2] === '!') return { node: null, end };
+    const j = skipTrivia(src, start + 2);
+    if (src[j] === '#') return this.rawBlock(start, j, end);
+    return { node: { kind: 'raw', text: trimSrc(src, start + 2, end - 2), span: { start, end } }, end };
+  }
+
+  private rawBlock(start: number, hash: number, openEnd: number): { node: MarkupNode; end: number } {
+    const src = this.src;
+    const open = trimSrc(src, hash + 1, openEnd - 2);
+    const name = /^[@\w-]+(?:\.[\w-]+)*/.exec(open.text)?.[0];
+    if (!name) this.fail('RAW_BLOCK', 'expected a block name after `{{#`', hash);
+    const params = /\bas\s*\|([^|]*)\|\s*$/.exec(open.text)?.[1].trim().split(/\s+/).filter(Boolean) ?? [];
+    const branches: { head: Src | null; body: MarkupNode[] }[] = [];
+    let head: Src | null = null;
+    let i = openEnd;
+    for (;;) {
+      const r = this.nodes(i, null, true);
+      branches.push({ head, body: r.nodes });
+      if (src[r.end + 1] !== '{') this.fail('MISMATCHED_BLOCK', `\`{{#${name}}}\` is closed by \`{{/${name}}}\`, not a single-brace tag`, r.end);
+      const end = rawEnd(src, r.end);
+      const inner = src.slice(r.end + 2, end - 2).trim();
+      if (inner.startsWith('/')) {
+        if (inner.slice(1).trim() !== name) this.fail('MISMATCHED_BLOCK', `\`{{#${name}}}\` is closed by \`{{${inner}}}\``, r.end, end);
+        return { node: { kind: 'rawBlock', name, open, params, branches, span: { start, end } }, end };
+      }
+      head = trimSrc(src, r.end + 2, end - 2);
+      i = end;
+    }
   }
 
   /** Parses `{…}` in content: a comment, `{yield}`, a block, or an expression. */
@@ -600,8 +667,26 @@ class Parser {
     const j = skipTrivia(src, start + 1);
     if (src[j] === '#') return this.block(start, j);
     const inner = src.slice(start + 1, end - 1);
-    const y = /^\s*yield(?:\s+to\s*=\s*(["'])([A-Za-z][\w-]*)\1)?\s*$/.exec(inner);
-    if (y) return { node: { kind: 'yield', to: y[2] ?? null, span: { start, end } }, end };
+    if (/^\s*yield\b/.test(inner)) {
+      let rest = inner.replace(/^\s*yield\b/, '');
+      let to: string | null = null;
+      const t = /\s+to\s*=\s*(["'])([A-Za-z][\w-]*)\1\s*$/.exec(rest);
+      if (t) {
+        to = t[2];
+        rest = rest.slice(0, t.index);
+      }
+      const values: Src[] = [];
+      const base = start + 1 + inner.indexOf('yield') + 5;
+      let k = 0;
+      while (k < rest.length) {
+        let comma = findAtDepth0(rest, k, (q) => rest[q] === ',');
+        if (comma === -1) comma = rest.length;
+        const v = trimSrc(src, base + k, base + comma);
+        if (v.text) values.push(v);
+        k = comma + 1;
+      }
+      return { node: { kind: 'yield', to, values, span: { start, end } }, end };
+    }
     if (/^\s*outlet\s*$/.test(inner)) return { node: { kind: 'outlet', span: { start, end } }, end };
     if (!stripComments(inner).trim()) return { node: null, end };
     return { node: { kind: 'expr', expr: trimSrc(src, start + 1, end - 1), span: { start, end } }, end };
@@ -645,7 +730,7 @@ class Parser {
 
   private block(start: number, hash: number): { node: MarkupNode; end: number } {
     const src = this.src;
-    const kw = readIdent(src, hash + 1);
+    const kw = src.startsWith('each-in', hash + 1) ? 'each-in' : src.startsWith('in-element', hash + 1) ? 'in-element' : readIdent(src, hash + 1);
     const headerEnd = skipBalanced(src, start);
     const header = trimSrc(src, hash + 1 + kw.length, headerEnd - 1);
     switch (kw) {
@@ -722,15 +807,51 @@ class Parser {
             : { kind: 'errored', param, body: body.nodes, fallback, span: { start, end } };
         return { node, end };
       }
+      case 'let':
+      case 'each-in': {
+        const as = /\s+as\s*\|([^|]*)\|\s*$/.exec(header.text);
+        if (!as) this.fail('BLOCK_SYNTAX', `write \`{#${kw} … as |name|}\``, start, headerEnd);
+        const params = as[1].trim().split(/[\s,]+/).filter(Boolean);
+        const text = header.text.slice(0, as.index);
+        const body = this.section(headerEnd);
+        let ctl = body.ctl;
+        let inverse: MarkupNode[] | null = null;
+        if (kw === 'each-in' && ctl.kind === 'else') {
+          const inv = this.section(ctl.end);
+          inverse = inv.nodes;
+          ctl = inv.ctl;
+        }
+        const end = this.expectClose(ctl, kw, ctl.end - 1);
+        if (kw === 'each-in') {
+          return { node: { kind: 'eachIn', object: { text: text.trim(), start: header.start }, params, body: body.nodes, inverse, span: { start, end } }, end };
+        }
+        const values: Src[] = [];
+        let k = 0;
+        while (k < text.length) {
+          let comma = findAtDepth0(text, k, (q) => text[q] === ',');
+          if (comma === -1) comma = text.length;
+          const v = trimSrc(src, header.start + k, header.start + comma);
+          if (v.text) values.push(v);
+          k = comma + 1;
+        }
+        if (values.length !== params.length) this.fail('BLOCK_SYNTAX', `\`{#let}\` binds one name per value: ${values.length} value(s), ${params.length} name(s)`, start, headerEnd);
+        return { node: { kind: 'let', values, params, body: body.nodes, span: { start, end } }, end };
+      }
+      case 'in-element': {
+        if (!header.text) this.fail('EMPTY_EXPRESSION', 'expected the element to render into', hash);
+        const body = this.section(headerEnd);
+        const end = this.expectClose(body.ctl, kw, body.ctl.end - 1);
+        return { node: { kind: 'inElement', target: header, body: body.nodes, span: { start, end } }, end };
+      }
       default:
-        this.fail('UNKNOWN_BLOCK', `unknown block \`{#${kw}}\`: blocks are #if, #unless, #each, #loading and #errored`, hash, hash + 1 + kw.length);
+        this.fail('UNKNOWN_BLOCK', `unknown block \`{#${kw}}\`: blocks are #if, #unless, #each, #each-in, #let, #in-element, #loading and #errored (use \`{{#${kw} …}}\` for any other Glimmer block)`, hash, hash + 1 + kw.length);
     }
   }
 
   private element(start: number): MarkupNode {
     const src = this.src;
     let i = start + 1;
-    const m = /^(?::[A-Za-z][\w-]*|[A-Za-z][\w\-.:]*)/.exec(src.slice(i));
+    const m = /^(?::[A-Za-z][\w-]*|@?[A-Za-z][\w\-.:]*)/.exec(src.slice(i));
     if (!m) this.fail('TAG_NAME', 'expected a tag name after `<`', i);
     const tag = m[0];
     i += tag.length;
@@ -751,12 +872,24 @@ class Parser {
       }
       if (i >= src.length) this.fail('EXPECTED', `expected \`>\` to close \`<${tag}\``, start);
       const aStart = i;
+      if (src[i] === '{' && src[i + 1] === '{') {
+        const end = rawEnd(src, i);
+        modifiers.push({ name: 'raw', text: trimSrc(src, i + 2, end - 2), span: { start: i, end } });
+        i = end;
+        continue;
+      }
       if (src[i] === '{') {
         const end = skipBalanced(src, i);
         const inner = src.slice(i + 1, end - 1);
         const mm = /^\s*on\s+(["'])([\w:-]+)\1\s+/.exec(inner);
         if (!mm) {
-          this.fail('MODIFIER_SYNTAX', 'in a tag, `{…}` is a modifier: `{on "click" handler}`', i, end);
+          if (/^\s*[A-Za-z_$@][\w$.-]*(\s|$)/.test(inner) && !/^\s*on\b/.test(inner)) {
+            // Any other modifier, in Glimmer argument syntax: `{tooltip "Hi" placement="top"}`.
+            modifiers.push({ name: 'raw', text: trimSrc(src, i + 1, end - 1), span: { start: i, end } });
+            i = end;
+            continue;
+          }
+          this.fail('MODIFIER_SYNTAX', 'in a tag, `{…}` is a modifier: `{on "click" handler}`, or another modifier like `{tooltip "Hi"}`', i, end);
         }
         const handler = trimSrc(src, i + 1 + mm[0].length, end - 1);
         if (!handler.text) this.fail('EMPTY_EXPRESSION', 'expected a handler after the event name', i);
@@ -790,6 +923,10 @@ class Parser {
           const r = this.attrString(i);
           attrs.push({ name, value: r.value, span: { start: aStart, end: r.end } });
           i = r.end;
+        } else if (src[i] === '{' && src[i + 1] === '{') {
+          const end = rawEnd(src, i);
+          attrs.push({ name, value: { kind: 'raw', text: trimSrc(src, i + 2, end - 2) }, span: { start: aStart, end } });
+          i = end;
         } else if (src[i] === '{') {
           const end = skipBalanced(src, i);
           const expr = trimSrc(src, i + 1, end - 1);
@@ -862,6 +999,23 @@ class Parser {
     if (parts.every((p) => typeof p === 'string')) return { value: { kind: 'string', text: parts.join('') }, end };
     return { value: { kind: 'concat', parts }, end };
   }
+}
+
+/** The index after the `}}` that closes the mustache starting at `i` (`{{`). */
+function rawEnd(src: string, i: number): number {
+  let j = i + 2;
+  while (j < src.length) {
+    const ch = src[j];
+    if (ch === '"' || ch === "'") {
+      const close = src.indexOf(ch, j + 1);
+      if (close === -1) break;
+      j = close + 1;
+      continue;
+    }
+    if (ch === '}' && src[j + 1] === '}') return j + 2;
+    j++;
+  }
+  throw new ParseError('UNTERMINATED_MUSTACHE', 'expected `}}`', i, i + 2);
 }
 
 function isTagChar(ch: string | undefined): boolean {

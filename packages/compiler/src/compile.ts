@@ -14,6 +14,7 @@ import type {
 } from './ast.js';
 import { BUILTINS, type Binding, type Read, type Resolver, type WalkResult, paramNames, walk } from './expr.js';
 import { parseModule } from './parse.js';
+import { parse as babelParse } from '@babel/parser';
 import { ParseError, lineStarts, positionOf } from './scan.js';
 import { stripTypes } from './strip.js';
 import { hashClass, scopeCss } from './css.js';
@@ -29,6 +30,12 @@ export interface CompileOptions {
    * become `__require(…)` calls and its exports are assigned to `__exports`.
    */
   target?: Target;
+  /**
+   * Treat the escape hatches (raw Glimmer `{{…}}` and `class { … }` blocks)
+   * as errors, so a project can require that everything goes through checked
+   * .gx syntax.
+   */
+  strict?: boolean;
 }
 
 export interface CompileResult {
@@ -76,7 +83,7 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
     throw e;
   }
 
-  const gen = new ModuleGen(mod, target, (code, message, start, end, severity = 'error') =>
+  const gen = new ModuleGen(mod, target, source, options.strict ?? false, (code, message, start, end, severity = 'error') =>
     diags.push({ code, message, start, end, severity }),
   );
   let code = gen.run();
@@ -114,6 +121,8 @@ class ModuleGen {
   constructor(
     public mod: Module,
     public target: Target,
+    public source: string,
+    public strict: boolean,
     public report: Report,
   ) {
     const taken = new Set<string>();
@@ -297,7 +306,10 @@ class ComponentGen {
   usesStore = false;
   usesRouter = false;
   /** Blocks this component yields to (`default` for `{yield}`). */
-  blocks = new Set<string>();
+  /** Blocks this component yields to, with the TypeScript type of each yielded value. */
+  blocks = new Map<string, string[]>();
+  /** `{#each … as |item index|}` index names, which are numbers. */
+  indexLocals = new Set<string>();
   templateScope = new Set<string>();
   pendingRootsMemo = new Map<string, Set<string>>();
   errorRootsMemo = new Map<string, Set<string>>();
@@ -346,6 +358,13 @@ class ComponentGen {
     }
     for (const member of c.members) {
       if (member.kind === 'effect') continue;
+      if (member.kind === 'class') {
+        for (const n of this.rawMemberNames(member.body)) {
+          if (this.bindings.has(n)) this.report('DUPLICATE_NAME', `\`${n}\` is already defined in \`${c.name}\``, member.span.start, member.span.start + 5);
+          else this.bindings.set(n, { kind: 'raw', name: n });
+        }
+        continue;
+      }
       const { name, nameSpan } = member;
       if (RESERVED.has(name)) {
         this.report('RESERVED_NAME', `\`${name}\` is reserved in a component`, nameSpan.start, nameSpan.end);
@@ -388,6 +407,20 @@ class ComponentGen {
         read.end,
       );
     }
+    for (const member of c.members) {
+      if (member.kind !== 'action' || member.catchBody) continue;
+      const w = this.info.get(member.name)?.walk;
+      const shown = new RegExp(`\\bfailure\\(\\s*${member.name}\\s*\\)`).test(this.m.source.slice(c.span.start, c.span.end));
+      if (w?.hasAwait && !shown) {
+        this.report(
+          'UNHANDLED_ACTION_FAILURE',
+          `if \`${member.name}\` fails, nothing shows it: add \`catch (e) { … }\` or show \`failure(${member.name})\` (\`gx explain UNHANDLED_ACTION_FAILURE\`)`,
+          member.nameSpan.start,
+          member.nameSpan.end,
+          'warning',
+        );
+      }
+    }
     let tpl = out.tpl + this.effects.map((e) => `{{${e}}}`).join('');
     tpl = tidyTemplate(tpl);
 
@@ -402,6 +435,15 @@ class ComponentGen {
     switch (member.kind) {
       case 'source': {
         const w = this.walk(member.init, { ...base, mode: 'expr', imperative: false, context: "a source's initial value" });
+        if (!member.linked && w.reads.some((r) => r.name.startsWith('@') && !r.deferred)) {
+          this.report(
+            'ARG_COPY',
+            `\`${member.name}\` copies an argument once, so it goes stale when the parent passes a new value: write \`source ${member.name} = …\` to follow it (\`gx explain ARG_COPY\`)`,
+            member.nameSpan.start,
+            member.nameSpan.end,
+            'warning',
+          );
+        }
         this.info.set(member.name, { member, reads: w.reads, walk: w });
         break;
       }
@@ -453,6 +495,19 @@ class ComponentGen {
         break;
       case 'effect':
         break;
+    }
+  }
+
+  /** The member names a `class { … }` block declares. */
+  rawMemberNames(body: Src): string[] {
+    try {
+      const ast: any = babelParse(`class __Raw {${body.text}}`, { sourceType: 'module', plugins: ['typescript', 'decorators-legacy'] });
+      const names: string[] = [];
+      for (const m of ast.program.body[0].body.body) if (m.key?.type === 'Identifier' && !m.computed) names.push(m.key.name);
+      return names;
+    } catch (e: any) {
+      this.report('SYNTAX', `in \`class { … }\`: ${String(e.message).replace(/\s*\(\d+:\d+\)$/, '')}`, body.start, body.start + 1);
+      return [];
     }
   }
 
@@ -598,6 +653,14 @@ class ComponentGen {
       case 'effect':
         this.emitEffect(member);
         break;
+      case 'class': {
+        if (this.m.strict) this.report('RAW_CLASS', '`class { … }` is not checked (strict mode): use sources, equations and actions where they fit', member.span.start, member.span.start + 5);
+        if (!gts && /^\s*@[A-Za-z]/m.test(member.body.text)) {
+          this.report('RAW_DECORATOR', 'decorators in `class { … }` need a build step: they work in the .gts output (the Vite plugin or `gx compile`), not in the in-browser runtime target', member.span.start, member.span.start + 5);
+        }
+        this.classMembers.push(dedent(member.body.text).trim());
+        break;
+      }
       case 'service': {
         if (gts) {
           const service = this.m.use('@ember/service', 'service');
@@ -709,6 +772,12 @@ class ComponentGen {
     const base = { resolve: this.resolve, report: this.report };
     const deps = member.deps.map((d) => this.walk(d, { ...base, mode: 'expr', imperative: false, context: "an effect's dependency list" }));
     const body = this.walk(member.body, { ...base, mode: 'block', imperative: true, context: 'an effect' });
+    const depNames = new Set(deps.flatMap((d) => d.reads.map((r) => r.name)));
+    for (const w of new Set(body.writes)) {
+      if (depNames.has(w)) {
+        this.report('EFFECT_WRITES_DEP', `this effect writes \`${w}\`, which it reacts to, so it re-runs itself (\`gx explain EFFECT_WRITES_DEP\`)`, member.span.start, member.span.start + 6, 'warning');
+      }
+    }
     this.usesStore ||= body.usesStore || deps.some((d) => d.usesStore);
     const id = `__effect${++this.counter}`;
     const effect = this.m.rt('effect');
@@ -733,9 +802,71 @@ class ComponentGen {
       case 'text':
         // Glimmer treats whitespace like HTML, so the source's layout is kept.
         return { tpl: escapeText(node.text), pending: new Map(), errors: new Map() };
-      case 'yield':
-        this.blocks.add(node.to ?? 'default');
-        return { tpl: node.to ? `{{yield to=${JSON.stringify(node.to)}}}` : '{{yield}}', pending: new Map(), errors: new Map() };
+      case 'yield': {
+        const name = node.to ?? 'default';
+        const out: RenderOut = { tpl: '', pending: new Map(), errors: new Map() };
+        const types: string[] = [];
+        const vals = node.values.map((v) => {
+          const r = this.value(v, ctx, 'value', true);
+          merge(out, { tpl: '', pending: r.pending, errors: r.errors });
+          types.push(this.typeOfTemplateValue(r.sub));
+          return r.sub;
+        });
+        const prev = this.blocks.get(name);
+        this.blocks.set(name, prev && prev.length >= types.length ? prev : types);
+        out.tpl = `{{yield${vals.map((v) => ` ${v}`).join('')}${node.to ? ` to=${JSON.stringify(node.to)}` : ''}}}`;
+        return out;
+      }
+      case 'raw': {
+        const r = this.rewriteRaw(node.text);
+        return { tpl: `{{${r.text}}}`, pending: r.pending, errors: r.errors };
+      }
+      case 'rawBlock': {
+        const out: RenderOut = { tpl: '', pending: new Map(), errors: new Map() };
+        const open = this.rewriteRaw(node.open);
+        merge(out, { tpl: '', pending: open.pending, errors: open.errors });
+        out.tpl = `{{#${open.text}}}`;
+        node.branches.forEach((b, i) => {
+          if (b.head) {
+            const h = this.rewriteRaw(b.head);
+            merge(out, { tpl: '', pending: h.pending, errors: h.errors });
+            out.tpl += `{{${h.text}}}`;
+          }
+          const body = this.withLocals(i === 0 ? node.params : [], ctx, (c) => this.renderNodes(b.body, c));
+          out.tpl += body.tpl;
+          merge(out, { ...body, tpl: '' });
+        });
+        out.tpl += `{{/${node.name}}}`;
+        return out;
+      }
+      case 'let':
+      case 'eachIn':
+      case 'inElement': {
+        const out: RenderOut = { tpl: '', pending: new Map(), errors: new Map() };
+        const lower = (v: Src) => {
+          const r = this.value(v, ctx);
+          merge(out, { tpl: '', pending: r.pending, errors: r.errors });
+          return r.sub;
+        };
+        const params = node.kind === 'inElement' ? [] : node.params;
+        const head =
+          node.kind === 'let'
+            ? `{{#let ${node.values.map(lower).join(' ')} as |${params.join(' ')}|}}`
+            : node.kind === 'eachIn'
+              ? `{{#each-in ${lower(node.object)} as |${params.join(' ')}|}}`
+              : `{{#in-element ${lower(node.target)}}}`;
+        const body = this.withLocals(params, ctx, (c) => this.renderNodes(node.body, c));
+        merge(out, { ...body, tpl: '' });
+        let inverse = '';
+        if (node.kind === 'eachIn' && node.inverse) {
+          const inv = this.renderNodes(node.inverse, ctx);
+          merge(out, { ...inv, tpl: '' });
+          inverse = `{{else}}${inv.tpl}`;
+        }
+        const close = node.kind === 'let' ? 'let' : node.kind === 'eachIn' ? 'each-in' : 'in-element';
+        out.tpl = `${head}${body.tpl}${inverse}{{/${close}}}`;
+        return out;
+      }
       case 'outlet':
         return { tpl: '{{outlet}}', pending: new Map(), errors: new Map() };
       case 'expr': {
@@ -766,6 +897,7 @@ class ComponentGen {
         const list = this.value(node.list, ctx);
         const keyAttr = node.key ? ` key=${JSON.stringify(node.key)}` : '';
         const locals = [node.item, ...(node.index ? [node.index] : [])];
+        if (node.index) this.indexLocals.add(node.index);
         this.localsStack.push(...locals);
         const body = this.renderNodes(node.body, { locals: [...ctx.locals, ...locals] });
         this.localsStack.length -= locals.length;
@@ -853,7 +985,9 @@ class ComponentGen {
 
   renderElement(node: ElementNode, ctx: ViewCtx): RenderOut {
     const out: RenderOut = { tpl: '', pending: new Map(), errors: new Map() };
-    const isComponent = /^[A-Z]/.test(node.tag);
+    const rootName = node.tag.split('.')[0];
+    const isComponent =
+      /^[A-Z]/.test(node.tag) || node.tag.startsWith('@') || (node.tag.includes('.') && !node.tag.startsWith(':')) || this.resolve(rootName)?.kind === 'local';
     if (node.tag === 'style') {
       const css = node.children.map((c) => (c.kind === 'text' ? c.text : '')).join('');
       const global = node.attrs.some((a) => a.name === 'global');
@@ -869,13 +1003,18 @@ class ComponentGen {
     // Runtime target with scoped styles: every element of this component gets the scope class.
     const scope = !isComponent && node.tag !== 'script' ? this.scopeClass : null;
     let scoped = false;
+    // The tag as written in the template: `<this.x.Y>` for a component held in
+    // a binding, `<@x>` for one passed in, `<f.Field>` for a yielded one.
+    let tag = node.tag;
     if (isComponent) {
-      const root = node.tag.split('.')[0];
-      const b = this.resolve(root);
-      if (!b || (b.kind !== 'module' && b.kind !== 'module-io' && b.kind !== 'local')) {
-        this.report('UNKNOWN_COMPONENT', `\`<${node.tag}>\` is not defined: define it with \`component ${root}\` or import it`, node.span.start, node.span.start + node.tag.length + 1);
-      } else if (b.kind !== 'local') {
-        this.templateScope.add(root);
+      const b = this.resolve(rootName);
+      if (!b) {
+        const what = rootName.startsWith('@') ? `\`${rootName}\` is not an argument of this component` : `\`<${node.tag}>\` is not defined: define it with \`component ${rootName}\` or import it`;
+        this.report(rootName.startsWith('@') ? 'UNKNOWN_ARG' : 'UNKNOWN_COMPONENT', what, node.span.start, node.span.start + node.tag.length + 1);
+      } else if (b.kind === 'module' || b.kind === 'module-io') {
+        this.templateScope.add(rootName);
+      } else if (['source', 'equation', 'await', 'machine', 'service', 'raw'].includes(b.kind)) {
+        tag = `this.${node.tag}`;
       }
     }
     const parts: string[] = [];
@@ -887,6 +1026,11 @@ class ComponentGen {
         const v = this.value(value.expr, ctx);
         merge(out, { tpl: '', pending: v.pending, errors: v.errors });
         return `{{${v.mustache}}}`;
+      }
+      if (value.kind === 'raw') {
+        const r = this.rewriteRaw(value.text);
+        merge(out, { tpl: '', pending: r.pending, errors: r.errors });
+        return suffix ? `"{{${r.text}}}${suffix}"` : `{{${r.text}}}`;
       }
       const items = value.kind === 'expr' ? [value.expr] : value.parts;
       let text = '';
@@ -930,6 +1074,12 @@ class ComponentGen {
     }
     for (const mod of node.modifiers) {
       // On a component, modifiers apply to the element it spreads `...attributes` onto.
+      if (mod.name === 'raw') {
+        const r = this.rewriteRaw(mod.text);
+        merge(out, { tpl: '', pending: r.pending, errors: r.errors });
+        parts.push(`{{${r.text}}}`);
+        continue;
+      }
       const on = this.m.use('@ember/modifier', 'on');
       this.templateScope.add(on);
       // `{on "submit" save}` with an action: the action gets the form's
@@ -937,6 +1087,10 @@ class ComponentGen {
       const name = mod.handler.text.trim();
       if (mod.event === 'submit' && /^[A-Za-z_$][\w$]*$/.test(name) && this.resolve(name)?.kind === 'action') {
         const id = `__e${++this.counter}`;
+        const am = this.info.get(name)?.member;
+        if (am?.kind === 'action' && !am.policy) {
+          this.report('SUBMIT_WITHOUT_POLICY', `\`${name}\` can run twice if the form is submitted twice: add \`drop\` (\`action ${name}(…) drop { … }\`)`, mod.span.start, mod.span.end, 'warning');
+        }
         this.helpers.push(`${id} = ${this.m.rt('submit')}(this.${name});`);
         parts.push(`{{${on} "submit" this.${id}}}`);
         continue;
@@ -947,11 +1101,11 @@ class ComponentGen {
     }
     if (scope && !scoped) parts.push(`class="${scope}"`);
     if (isComponent && node.blockParams.length) parts.push(`as |${node.blockParams.join(' ')}|`);
-    const open = `<${node.tag}${parts.length ? ' ' + parts.join(' ') : ''}`;
+    const open = `<${tag}${parts.length ? ' ' + parts.join(' ') : ''}`;
     const lower = node.tag.toLowerCase();
     const isVoid = !isComponent && VOID.has(lower);
     if (node.children.length === 0) {
-      out.tpl = isVoid ? `${open}>` : isComponent ? `${open} />` : `${open}></${node.tag}>`;
+      out.tpl = isVoid ? `${open}>` : isComponent ? `${open} />` : `${open}></${tag}>`;
       return out;
     }
     if (lower === 'style' || lower === 'script') {
@@ -960,8 +1114,62 @@ class ComponentGen {
     }
     const children = this.withLocals(node.blockParams, ctx, (c) => this.renderNodes(node.children, c));
     merge(out, { ...children, tpl: '' });
-    out.tpl = `${open}>${children.tpl}</${node.tag}>`;
+    out.tpl = `${open}>${children.tpl}</${tag}>`;
     return out;
+  }
+
+  /**
+   * Resolves `.gx` names in raw Glimmer (`{{…}}`): component bindings become
+   * `this.name`, imports are put in scope, and `@args`, block locals and
+   * Glimmer keywords and helpers are left alone. Reads of loaded data still
+   * count for the loading and error checks.
+   */
+  rewriteRaw(src: Src): { text: string; pending: Map<string, Read>; errors: Map<string, Read> } {
+    if (this.m.strict) this.report('RAW_GLIMMER', 'raw Glimmer `{{…}}` is not checked (strict mode): use .gx syntax where it exists', src.start - 2, src.start + src.text.length + 2);
+    const pending = new Map<string, Read>();
+    const errors = new Map<string, Read>();
+    const t = src.text;
+    const asMatch = /\bas\s*\|[^|]*\|\s*$/.exec(t);
+    const limit = asMatch ? asMatch.index : t.length;
+    let out = '';
+    let i = 0;
+    while (i < t.length) {
+      const ch = t[i];
+      if (i >= limit) {
+        out += t.slice(i);
+        break;
+      }
+      if (ch === '"' || ch === "'") {
+        const close = t.indexOf(ch, i + 1);
+        const end = close === -1 ? t.length : close + 1;
+        out += t.slice(i, end);
+        i = end;
+        continue;
+      }
+      const m = /^[A-Za-z_$][\w$]*/.exec(t.slice(i));
+      const prev = t[i - 1];
+      if (m && !(prev && /[\w$.@:-]/.test(prev))) {
+        const name = m[0];
+        const after = t.slice(i + name.length);
+        const isKey = /^\s*=(?!=)/.test(after);
+        const dashed = after.startsWith('-');
+        const b = isKey || dashed ? undefined : this.resolve(name);
+        if (b && ['source', 'equation', 'await', 'action', 'machine', 'service', 'raw'].includes(b.kind)) {
+          out += `this.${name}`;
+          const read = { name, deferred: false, start: src.start + i, end: src.start + i + name.length };
+          for (const root of this.pendingRoots(name)) if (!pending.has(root)) pending.set(root, read);
+          for (const root of this.errorRoots(name)) if (!errors.has(root)) errors.set(root, read);
+        } else {
+          if (b && (b.kind === 'module' || b.kind === 'module-io')) this.templateScope.add(name);
+          out += name;
+        }
+        i += name.length;
+        continue;
+      }
+      out += ch;
+      i++;
+    }
+    return { text: out, pending, errors };
   }
 
   /** Renders with block locals in scope. */
@@ -988,7 +1196,14 @@ class ComponentGen {
    * Lowers an expression used in the view. Returns it as a mustache body
    * (`this.x`, `this.__e1 item`) and as a sub-expression (`this.x`, `(this.__e1 item)`).
    */
-  value(e: Src, ctx: ViewCtx, use: 'value' | 'cond' | 'not' = 'value'): { mustache: string; sub: string; pending: Map<string, Read>; errors: Map<string, Read> } {
+  value(e: Src, ctx: ViewCtx, use: 'value' | 'cond' | 'not' = 'value', typed = false): { mustache: string; sub: string; pending: Map<string, Read>; errors: Map<string, Read> } {
+    const hb = /^!?\s*hasBlock\(\s*(?:(["'])([\w-]+)\1)?\s*\)$/.exec(e.text.trim());
+    if (hb && this.resolve('hasBlock')?.kind === 'builtin') {
+      const neg = e.text.trim().startsWith('!');
+      const inner = `(has-block${hb[2] ? ` ${JSON.stringify(hb[2])}` : ''})`;
+      const sub = neg ? `(if ${inner} false true)` : inner;
+      return { mustache: sub.slice(1, -1), sub, pending: new Map(), errors: new Map() };
+    }
     const w = this.walk(e, { mode: 'expr', imperative: false, resolve: this.resolve, report: this.report, context: 'the view' });
     this.usesStore ||= w.usesStore;
     const pending = new Map<string, Read>();
@@ -1036,6 +1251,25 @@ class ComponentGen {
     return res(`this.${id}`, `this.${id}`);
   }
 
+  /**
+   * The TypeScript type of a lowered template value, for the signature:
+   * a generated getter or field's type, a helper's return type, or the
+   * declared type of an argument or binding.
+   */
+  typeOfTemplateValue(sub: string): string {
+    const cls = `${this.c.name}${this.c.typeParams ? `<${splitTypeParams(this.c.typeParams).join(', ')}>` : ''}`;
+    let m = /^this\.(__e\d+)$/.exec(sub);
+    if (m) return `${cls}['${m[1]}']`;
+    m = /^\(this\.(__e\d+) /.exec(sub);
+    if (m) return `ReturnType<${cls}['${m[1]}']>`;
+    m = /^@([\w$]+)$/.exec(sub);
+    if (m) return `${this.c.name}Signature${this.c.typeParams ? `<${splitTypeParams(this.c.typeParams).join(', ')}>` : ''}['Args']['${m[1]}']`;
+    m = /^this\.([\w$]+)$/.exec(sub);
+    if (m) return `${cls}['${m[1]}']`;
+    if (this.indexLocals.has(sub)) return 'number';
+    return 'unknown';
+  }
+
   /** True if `ast` is a bare name declared with a type that can't be an array. */
   declaredNonArray(ast: any): boolean {
     if (ast?.type !== 'Identifier') return false;
@@ -1070,6 +1304,7 @@ class ComponentGen {
       case 'action':
       case 'machine':
       case 'service':
+      case 'raw':
         return ['this', n.name, ...segs].join('.');
       case 'local':
         return [n.name, ...segs].join('.');
@@ -1088,15 +1323,19 @@ class ComponentGen {
     const Component = this.m.use('@glimmer/component', 'default', 'Component');
     const sigName = `${c.name}Signature`;
     const lines: string[] = [];
-    const blocks = this.blocks.size ? `\n  Blocks: { ${[...this.blocks].map((b) => `${/^[A-Za-z_$][\w$]*$/.test(b) ? b : JSON.stringify(b)}: []`).join('; ')} };` : '';
+    const blocks = this.blocks.size
+      ? `\n  Blocks: { ${[...this.blocks].map(([b, ts]) => `${/^[A-Za-z_$][\w$]*$/.test(b) ? b : JSON.stringify(b)}: [${ts.join(', ')}]`).join('; ')} };`
+      : '';
     const element = this.elementType ? `\n  Element: HTMLElementTagNameMap[${JSON.stringify(this.elementType)}];` : '';
     const args = c.args.length
       ? `{ ${c.args.map((a) => `${a.name}${a.optional ? '?' : ''}: ${a.type ?? 'unknown'}`).join('; ')} }`
       : '{}';
-    lines.push(`interface ${sigName} {\n  Args: ${args};${blocks}${element}\n}`);
+    const tp = c.typeParams ? `<${c.typeParams}>` : '';
+    const tpNames = c.typeParams ? `<${splitTypeParams(c.typeParams).join(', ')}>` : '';
+    lines.push(`interface ${sigName}${tp} {\n  Args: ${args};${blocks}${element}\n}`);
     lines.push('');
     const exp = gts && c.exported ? (c.isDefault ? 'export default ' : 'export ') : '';
-    lines.push(`${exp}class ${c.name} extends ${Component}<${sigName}> {`);
+    lines.push(`${exp}class ${c.name}${tp} extends ${Component}<${sigName}${tpNames}> {`);
     const members: string[] = [];
     if (this.usesStore) {
       if (gts) {
@@ -1166,6 +1405,30 @@ function wrapForArrow(code: string): string {
 
 function escapeText(text: string): string {
   return text.replace(/\{\{/g, '\\{{');
+}
+
+/** `T, K extends keyof T = any` → `['T', 'K']` */
+function splitTypeParams(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let cur = '';
+  for (const ch of text) {
+    if ('<([{'.includes(ch)) depth++;
+    else if ('>)]}'.includes(ch)) depth--;
+    if (ch === ',' && depth === 0) {
+      out.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  out.push(cur);
+  return out.map((p) => /^\s*(?:const\s+)?([A-Za-z_$][\w$]*)/.exec(p)?.[1] ?? p.trim()).filter(Boolean);
+}
+
+function dedent(text: string): string {
+  const lines = text.split('\n');
+  const indents = lines.filter((l) => l.trim()).map((l) => /^[ \t]*/.exec(l)![0].length);
+  const min = indents.length ? Math.min(...indents) : 0;
+  return lines.map((l) => l.slice(Math.min(min, /^[ \t]*/.exec(l)![0].length))).join('\n');
 }
 
 function indent(text: string, pad: string): string {

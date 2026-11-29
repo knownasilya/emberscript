@@ -9,6 +9,7 @@ export type BindingKind =
   | 'action'
   | 'machine' // an XState actor run by the component
   | 'service' // an injected Ember service
+  | 'raw' // a member of a `class { … }` block
   | 'arg' // a component argument, `@name` (resolved by its `@`-prefixed name)
   | 'local' // a markup block local (`for` item/index, `errored` param)
   | 'module' // a pure module-level value: pure import, fn, const, component
@@ -25,7 +26,7 @@ export interface Binding {
 /** Stands in for `@` in argument names while Babel parses the code. */
 const ARG = '\u00aa';
 
-export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate', 'debounced', 'signal', 'sleep']);
+export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate', 'debounced', 'signal', 'sleep', 'hasBlock']);
 
 /** Router built-ins: reactive reads, and `navigate` (a transition, so I/O). */
 const ROUTER_BUILTINS = new Set(['urlFor', 'isActive', 'navigate']);
@@ -266,6 +267,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
         result.reads.push({ name, deferred: fnDepth > 0, start: abs(node), end: absEnd(node) });
         return `this.${name}`;
       case 'service':
+      case 'raw':
         return `this.${name}`;
       case 'arg':
         result.reads.push({ name: '@' + name.slice(1), deferred: fnDepth > 0, start: abs(node), end: absEnd(node) });
@@ -435,6 +437,10 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
       const b = resolve(callee.name);
       if (b?.kind === 'builtin') {
         const name = callee.name;
+        if (name === 'hasBlock') {
+          report('HAS_BLOCK_IN_CODE', '`hasBlock(…)` only works directly in the template, e.g. `{#if hasBlock("icon")}`', node);
+          return;
+        }
         if (name === 'sleep') {
           ioCheck(node, '`sleep(…)`', fnDepth, false);
           result.runtime.add('sleep');

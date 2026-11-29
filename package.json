@@ -9,7 +9,7 @@
   "scripts": {
     "build": "npm run build -w @emberscript/compiler -w @emberscript/runtime",
     "test": "npm test -w @emberscript/compiler",
-    "compile-examples": "node packages/compiler/dist/cli.js compile examples/counter.gx examples/components.gx examples/profile.gx examples/todos.gx examples/clock.gx examples/feedback.gx --out playground/app/components/compiled && node packages/compiler/dist/cli.js compile examples/routing --out playground/app/templates",
+    "compile-examples": "node packages/compiler/dist/cli.js compile examples/counter.gx examples/components.gx examples/profile.gx examples/todos.gx examples/clock.gx examples/feedback.gx examples/ember-features.gx --out playground/app/components/compiled && node packages/compiler/dist/cli.js compile examples/routing --out playground/app/templates",
     "check": "npm run check -w @emberscript/compiler -w @emberscript/runtime && npm run lint:types -w playground",
     "start": "npm start -w playground"
   }

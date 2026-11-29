@@ -7,6 +7,7 @@ import Profile from 'playground/components/compiled/profile';
 import Todos from 'playground/components/compiled/todos';
 import Clock from 'playground/components/compiled/clock';
 import Feedback from 'playground/components/compiled/feedback';
+import EmberFeatures from 'playground/components/compiled/ember-features';
 import PluginDemo from 'playground/components/plugin-demo.gx';
 
 <template>
@@ -19,6 +20,7 @@ import PluginDemo from 'playground/components/plugin-demo.gx';
     <section data-example="todos"><h2>Todos</h2><Todos /></section>
     <section data-example="clock"><h2>Clock</h2><Clock /></section>
     <section data-example="feedback"><h2>Feedback (XState)</h2><Feedback /></section>
+    <section data-example="ember-features"><h2>Ember features</h2><EmberFeatures /></section>
     <section data-example="plugin"><h2>Imported as .gx through the Vite plugin</h2><PluginDemo @greeting="Hello from a .gx file." /></section>
   </div>
 </template>

@@ -30,6 +30,7 @@ export default component PostPage(@model: { post_id: string }) {
           <LinkTo @route="demo.posts">← All posts</LinkTo>
           <button {on "click" () => readNext()}>Next: {next.title} →</button>
         </footer>
+        {#if failure(readNext)}<p class="error">{failure(readNext)?.message}</p>{/if}
       {else}
         <p>Loading post {@model.post_id}…</p>
       {/loading}

@@ -55,7 +55,7 @@ export default component EditProfileChurch(@church: Church | null, @profile: Pro
   filteredChurches: ChurchOption[] = (searchQuery ? searchResults.churches : changeOptions.churches)
     .filter((c: ChurchOption) => c.id !== @church?.id)
 
-  action saveChurchProfile() {
+  action saveChurchProfile() drop {
     await trpc.updateUserProfile({
       userId: @currentUserId,
       churchMembershipStatus: membershipStatus,
@@ -66,7 +66,7 @@ export default component EditProfileChurch(@church: Church | null, @profile: Pro
     toast.show({ title: "We couldn't save that", description: 'Please try again.', variant: 'destructive' })
   }
 
-  action confirmChangeChurch() {
+  action confirmChangeChurch() drop {
     if (!selectedChurchId) return
     await trpc.changeChurch({ userId: @currentUserId, churchId: selectedChurchId })
     isChangingChurch := false

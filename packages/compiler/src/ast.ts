@@ -147,7 +147,18 @@ export interface MachineMember {
   nameSpan: Span;
 }
 
-export type Member = SourceMember | EquationMember | AwaitMember | ActionMember | EffectMember | MachineMember | ServiceMember;
+/**
+ * `class { … }`: class members passed through to the generated component
+ * class as written (decorators, `this`, anything). The escape hatch for what
+ * EmberScript has no syntax for; the checker doesn't look inside.
+ */
+export interface RawClassMember {
+  kind: 'class';
+  body: Src;
+  span: Span;
+}
+
+export type Member = SourceMember | EquationMember | AwaitMember | ActionMember | EffectMember | MachineMember | ServiceMember | RawClassMember;
 
 export interface ArgDecl {
   name: string;
@@ -163,6 +174,8 @@ export interface ComponentItem {
   isDefault: boolean;
   /** Declared `@args`, as in `component Card(@title: string, @count?: number)`. */
   args: ArgDecl[];
+  /** `component List<T>(…)`: type parameters, as written between the angle brackets. */
+  typeParams: string | null;
   members: Member[];
   view: MarkupNode[];
   span: Span;
@@ -180,6 +193,8 @@ export type AttrValue =
   | { kind: 'expr'; expr: Src }
   /** `"text {expr} text"`: a string with interpolations. */
   | { kind: 'concat'; parts: (string | Src)[] }
+  /** `={{glimmer}}`: a raw Glimmer mustache. */
+  | { kind: 'raw'; text: Src }
   | { kind: 'bool' };
 
 export interface Attr {
@@ -189,13 +204,14 @@ export interface Attr {
   span: Span;
 }
 
-/** `{on "click" handler}` in an element's attribute list. */
-export interface Modifier {
-  name: 'on';
-  event: string;
-  handler: Src;
-  span: Span;
-}
+/**
+ * A modifier in an element's attribute list: `{on "click" handler}` (the
+ * handler is JavaScript), or any other modifier in Glimmer syntax,
+ * `{tooltip "Hi" placement="top"}` or `{{tooltip "Hi"}}`.
+ */
+export type Modifier =
+  | { name: 'on'; event: string; handler: Src; span: Span }
+  | { name: 'raw'; text: Src; span: Span };
 
 export interface ElementNode {
   kind: 'element';
@@ -223,6 +239,8 @@ export interface ExprNode {
 
 export interface YieldNode {
   kind: 'yield';
+  /** Values passed to the block's parameters: `{yield item, index}`. */
+  values: Src[];
   /** `{yield to="name"}`: a named block; null for the default block. */
   to: string | null;
   span: Span;
@@ -270,4 +288,63 @@ export interface ErroredNode {
   span: Span;
 }
 
-export type MarkupNode = ElementNode | TextNode | ExprNode | YieldNode | OutletNode | IfNode | EachNode | LoadingNode | ErroredNode;
+/** `{{…}}`: a raw Glimmer mustache, passed through with names resolved. */
+export interface RawNode {
+  kind: 'raw';
+  text: Src;
+  span: Span;
+}
+
+/** `{{#name …}} … {{else …}} … {{/name}}`: a raw Glimmer block; its contents are `.gx` markup. */
+export interface RawBlockNode {
+  kind: 'rawBlock';
+  name: string;
+  /** The opening tag's text after `#`, e.g. `my-helper x as |y|`. */
+  open: Src;
+  params: string[];
+  branches: { head: Src | null; body: MarkupNode[] }[];
+  span: Span;
+}
+
+/** `{#let a, b as |x y|}` */
+export interface LetNode {
+  kind: 'let';
+  values: Src[];
+  params: string[];
+  body: MarkupNode[];
+  span: Span;
+}
+
+/** `{#each-in object as |key value|} … {else} … {/each-in}` */
+export interface EachInNode {
+  kind: 'eachIn';
+  object: Src;
+  params: string[];
+  body: MarkupNode[];
+  inverse: MarkupNode[] | null;
+  span: Span;
+}
+
+/** `{#in-element target}` renders its contents into another element. */
+export interface InElementNode {
+  kind: 'inElement';
+  target: Src;
+  body: MarkupNode[];
+  span: Span;
+}
+
+export type MarkupNode =
+  | ElementNode
+  | TextNode
+  | ExprNode
+  | YieldNode
+  | OutletNode
+  | IfNode
+  | EachNode
+  | LoadingNode
+  | ErroredNode
+  | RawNode
+  | RawBlockNode
+  | LetNode
+  | EachInNode
+  | InElementNode;

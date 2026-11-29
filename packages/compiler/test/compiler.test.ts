@@ -39,13 +39,14 @@ describe('examples', () => {
       });
       continue;
     }
+    // Decorators in a raw `class { }` block need the build-time target.
+    const buildOnly = /class \{[^}]*@[A-Za-z]/.test(source);
     it(`${file} compiles to both targets without problems`, () => {
-      for (const target of ['gts', 'runtime'] as const) {
-        const r = compile(source, { target });
-        expect(r.diagnostics).toEqual([]);
-        expect(r.code.length).toBeGreaterThan(0);
-      }
+      expect(compile(source, { target: 'gts' }).diagnostics).toEqual([]);
+      const r = compile(source, { target: 'runtime' });
+      expect(r.diagnostics.map((d) => d.code)).toEqual(buildOnly ? ['RAW_DECORATOR'] : []);
     });
+    if (buildOnly) continue;
     it(`${file} runtime output is plain JavaScript`, () => {
       const { code } = compile(source, { target: 'runtime' });
       expect(() => parse(code, { sourceType: 'script', allowReturnOutsideFunction: true })).not.toThrow();
@@ -177,7 +178,7 @@ describe('checks', () => {
     ['TYPE_AS_VALUE', '  x = T\n<p />', "import type { T } from './t.js'"],
     ['ARG_ON_ELEMENT', '<p @x="1" />'],
     ['EVENT_ATTRIBUTE', '<button onClick={() => 1} />'],
-    ['MODIFIER_SYNTAX', '<button {focus}>x</button>'],
+    ['MODIFIER_SYNTAX', '<button {123}>x</button>'],
     ['EACH_SYNTAX', '  source xs := [1]\n<ul>{#each xs}<li />{/each}</ul>'],
     ['SYNTAX', '  x = 1 +* 2\n<p />'],
   ];
@@ -488,6 +489,87 @@ describe('concurrency', () => {
     expect(codes(comp('  x = signal\n<p />'))).toContain('SIGNAL_OUTSIDE_ACTION');
     expect(codes(comp('  x = sleep(5)\n<p />'))).toContain('IO_IN_DERIVATION');
   });
+});
+
+describe('everything Ember can express', () => {
+  it('passes raw Glimmer through with names resolved', () => {
+    const code = gts(comp(`  source n := 1\n<p>{{if n "some" "none"}} <b {{tooltip n placement="top"}} title={{concat "#" n}}>x</b> {{page-title "Home"}}</p>`));
+    expect(code).toContain('{{if this.n "some" "none"}}');
+    expect(code).toContain('<b title={{concat "#" this.n}} {{tooltip this.n placement="top"}}>');
+    expect(code).toContain('{{page-title "Home"}}');
+  });
+
+  it('keeps raw Glimmer blocks, with .gx markup and block params inside', () => {
+    const code = gts(comp(`  source items := [1]\n{{#each-in (hash a=1) as |k v|}}<i>{k}={v} {items.length}</i>{{else}}none{{/each-in}}`));
+    expect(code).toContain('{{#each-in (hash a=1) as |k v|}}<i>{{k}}={{v}} {{this.items.length}}</i>{{else}}none{{/each-in}}');
+  });
+
+  it('still checks loading data read in raw Glimmer', () => {
+    const c = codes(comp('  user = await load()\n<p>{{user.name}}</p>', "import { load } from './api.js'"));
+    expect(c).toContain('ASYNC_OUTSIDE_LOADING_BOUNDARY');
+  });
+
+  it('supports let, each-in, in-element, yield values and has-block', () => {
+    const code = gts(`export default component List<T>(@items: T[], @into: HTMLElement) {
+  <template>
+    {#if hasBlock("header")}{yield to="header"}{/if}
+    {#each @items as |item, i|}{yield item as T, i}{/each}
+    {#let @items.length, @items[0] as |count first|}<p>{count}</p>{/let}
+    {#each-in { a: 1 } as |key value|}<p>{key}</p>{/each-in}
+    {#in-element @into}<p>portal</p>{/in-element}
+  </template>
+}`);
+    expect(code).toContain('interface ListSignature<T> {');
+    expect(code).toContain('class List<T> extends Component<ListSignature<T>> {');
+    expect(code).toContain("Blocks: { header: []; default: [ReturnType<List<T>['__e1']>, number] };");
+    expect(code).toContain('{{#if (has-block "header")}}');
+    expect(code).toContain('{{yield (this.__e1 item) i}}');
+    expect(code).toMatch(/\{\{#let @items\.length this\.__e\d+ as \|count first\|\}\}/);
+    expect(code).toMatch(/\{\{#each-in this\.__e\d+ as \|key value\|\}\}/);
+    expect(code).toContain('{{#in-element @into}}<p>portal</p>{{/in-element}}');
+  });
+
+  it('invokes yielded, argument and bound components', () => {
+    const code = gts(`component Form() { <template>{yield { Field }}</template> }
+component Field() { <template><label>{yield}</label></template> }
+export default component App(@icon: any) {
+  source Picked := Field
+  <template><Form as |f|><f.Field>x</f.Field></Form><@icon /><Picked /></template>
+}`);
+    expect(code).toContain("Blocks: { default: [Form['__e1']] };");
+    expect(code).toContain('<Form as |f|><f.Field>x</f.Field></Form><@icon /><this.Picked />');
+  });
+
+  it('passes generic modifiers through in Glimmer syntax', () => {
+    const code = gts(comp('<input {autofocus} {tooltip "Hi" placement="top"} />', "import { autofocus, tooltip } from './modifiers.js'"));
+    expect(code).toContain('<input {{autofocus}} {{tooltip "Hi" placement="top"}}>');
+  });
+
+  it('keeps raw class members, and their names are usable', () => {
+    const code = gts(comp('  class {\n    @tracked clicks = 0\n    bump = () => { this.clicks++ }\n  }\n<button {on "click" bump}>{clicks}</button>', "import { tracked } from '@glimmer/tracking'"));
+    expect(code).toContain('@tracked clicks = 0');
+    expect(code).toContain('<button {{on "click" this.bump}}>{{this.clicks}}</button>');
+  });
+
+  it('flags the escape hatches in strict mode', () => {
+    const r = compile(comp('  class {\n    x = 1\n  }\n<p>{{x}}</p>'), { strict: true });
+    expect(r.diagnostics.map((d) => d.code).sort()).toEqual(['RAW_CLASS', 'RAW_GLIMMER']);
+  });
+});
+
+describe('footgun warnings', () => {
+  const warns = (src: string) => compile(src).diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code);
+  it('ARG_COPY', () => expect(warns(comp('  source x := @id\n<p>{x}</p>'))).toEqual(['ARG_COPY']));
+  it('not for a linked source', () => expect(warns(comp('  source x = @id\n<p>{x}</p>'))).toEqual([]));
+  it('UNHANDLED_ACTION_FAILURE', () => {
+    expect(warns(comp('  action go() {\n    await fetch("/x")\n  }\n<button {on "click" () => go()} />'))).toEqual(['UNHANDLED_ACTION_FAILURE']);
+    expect(warns(comp('  action go() {\n    await fetch("/x")\n  }\n<p>{failure(go)?.message}</p>'))).toEqual([]);
+  });
+  it('SUBMIT_WITHOUT_POLICY', () => {
+    expect(warns(comp('  action save(f: FormData) {}\n<form {on "submit" save} />'))).toEqual(['SUBMIT_WITHOUT_POLICY']);
+    expect(warns(comp('  action save(f: FormData) drop {}\n<form {on "submit" save} />'))).toEqual([]);
+  });
+  it('EFFECT_WRITES_DEP', () => expect(warns(comp('  source n := 0\n  effect (n) { n := n + 1 }\n<p />'))).toEqual(['EFFECT_WRITES_DEP']));
 });
 
 describe('scoped styles', () => {

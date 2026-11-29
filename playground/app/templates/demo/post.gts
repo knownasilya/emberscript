@@ -1,5 +1,5 @@
 // Compiled from ../../../../examples/routing/demo/post.gx by EmberScript. Do not edit.
-import { navigate as __navigate, when as __when, value as __value, settle as __settle, guessed as __guessed, action as __action, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
+import { navigate as __navigate, when as __when, value as __value, settle as __settle, guessed as __guessed, action as __action, actionFailure as __actionFailure, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
 import { request as __request, requestState as __requestState } from '@emberscript/runtime/warp-drive';
 import { tracked, cached } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
@@ -98,20 +98,28 @@ export default class PostPage extends Component<PostPageSignature> {
 
   __e2 = () => this.readNext();
 
-  get __pending3(): boolean {
+  get __e3() {
+    return !!(__actionFailure(this, "readNext"));
+  }
+
+  get __e4() {
+    return __actionFailure(this, "readNext")?.message;
+  }
+
+  get __pending5(): boolean {
     return __anyPending(this.__post_s, this.__author_s, this.__posts_s);
   }
 
-  get __error4(): Error | null {
+  get __error6(): Error | null {
     return __firstError(this.__post_s, this.__author_s, this.__posts_s);
   }
 
   <template>
-    {{#if this.__error4}}{{#let this.__error4 as |e|}}
+    {{#if this.__error6}}{{#let this.__error6 as |e|}}
       <p class="error">{{e.message}}</p>
       <LinkTo @route="demo.posts">Back to the list</LinkTo>
     {{/let}}{{else}}
-      {{#if this.__pending3}}
+      {{#if this.__pending5}}
         <p>Loading post {{@model.post_id}}…</p>
       {{else}}
         <article>
@@ -123,6 +131,7 @@ export default class PostPage extends Component<PostPageSignature> {
           <LinkTo @route="demo.posts">← All posts</LinkTo>
           <button {{on "click" this.__e2}}>Next: {{this.next.title}} →</button>
         </footer>
+        {{#if this.__e3}}<p class="error">{{this.__e4}}</p>{{/if}}
       {{/if}}
     {{/if}}
     <style scoped>

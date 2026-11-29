@@ -1,5 +1,5 @@
 // Compiled from ../../../../examples/routing/demo/index.gx by EmberScript. Do not edit.
-import { navigate as __navigate, when as __when, value as __value, settle as __settle, guessed as __guessed, action as __action } from '@emberscript/runtime';
+import { navigate as __navigate, when as __when, value as __value, settle as __settle, guessed as __guessed, action as __action, actionFailure as __actionFailure } from '@emberscript/runtime';
 import { request as __request, requestState as __requestState } from '@emberscript/runtime/warp-drive';
 import { tracked, cached } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
@@ -47,11 +47,20 @@ export default class Home extends Component<HomeSignature> {
 
   __e1 = () => this.readLatest();
 
+  get __e2() {
+    return !!(__actionFailure(this, "readLatest"));
+  }
+
+  get __e3() {
+    return __actionFailure(this, "readLatest")?.message;
+  }
+
   <template>
     <h2>Welcome</h2>
     <p>Each page here is a route template written in EmberScript.</p>
 
       
         <button {{on "click" this.__e1}}>Read the latest post</button>
+        {{#if this.__e2}}<p class="error">{{this.__e3}}</p>{{/if}}
   </template>
 }

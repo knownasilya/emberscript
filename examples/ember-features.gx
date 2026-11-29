@@ -1,0 +1,87 @@
+// Ember features in .gx: generic components, yielded values and components,
+// named blocks, has-block, each-in, let, in-element, custom modifiers,
+// helpers through raw Glimmer ({{…}}), and raw class members.
+import { tracked } from '@glimmer/tracking'
+import pure { modifier } from 'ember-modifier'
+
+const autofocus = modifier((element: HTMLElement) => {
+  element.focus()
+})
+
+// Hands its element to a callback: `<div {capture setTarget}>`.
+const capture = modifier((element: HTMLElement, [callback]: [(el: HTMLElement) => void]) => {
+  callback(element)
+})
+
+fn shout(text: string): string => text.toUpperCase()
+
+// Generic over the item type; yields each item to the caller's block.
+component List<T>(@items: T[]) {
+  <template>
+    <section class="list">
+      {#if hasBlock("header")}<header>{yield to="header"}</header>{/if}
+      <ul>
+        {#each @items as |item, index|}
+          <li>{yield item as T, index}</li>
+        {else}
+          <li>{yield to="empty"}</li>
+        {/each}
+      </ul>
+    </section>
+  </template>
+}
+
+component Field(@label: string) {
+  <template><label class="field">{@label} {yield}</label></template>
+}
+
+// Yields a component for the caller to use: <Form as |f|><f.Field …></Form>.
+component Form() {
+  <template><form class="form">{yield { Field }}</form></template>
+}
+
+export default component Showcase() {
+  source counts := { apples: 3, pears: 5 }
+  source target: HTMLElement | null := null
+
+  action setTarget(element: HTMLElement) {
+    target := element
+  }
+
+  // Raw class members: anything Ember classes can do, as written.
+  class {
+    @tracked clicks = 0
+    bump = () => {
+      this.clicks++
+    }
+  }
+
+  <template>
+    <div class="showcase">
+      <List @items={['ada', 'grace']}>
+        <:header>People</:header>
+        <:default as |name i|>{i + 1}. {shout(name)}</:default>
+        <:empty>Nobody yet</:empty>
+      </List>
+
+      {#each-in counts as |fruit n|}
+        <p>{fruit}: {n}</p>
+      {/each-in}
+      {#let counts.apples + counts.pears as |total|}
+        <p>Total fruit: {total}</p>
+      {/let}
+
+      <Form as |f|>
+        <f.Field @label="Name"><input {autofocus} /></f.Field>
+      </Form>
+
+      <button {on "click" bump}>Clicked {clicks} times</button>
+      <p>{{if clicks "clicked" "not clicked yet"}}</p>
+
+      <div {capture setTarget}></div>
+      {#if target}
+        {#in-element target}<span class="portaled">Rendered elsewhere</span>{/in-element}
+      {/if}
+    </div>
+  </template>
+}
