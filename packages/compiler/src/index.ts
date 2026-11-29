@@ -11,3 +11,5 @@ export { fixFor, fixAll, applyEdits } from './fix.js';
 export type { Edit, Fix } from './fix.js';
 export { toSourceMap, inlineSourceMapComment } from './sourcemap.js';
 export type { SourceMap } from './sourcemap.js';
+export { format } from './fmt.js';
+export type { FormatResult } from './fmt.js';

@@ -17,6 +17,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: .gx files are formatted
+        run: node packages/compiler/dist/cli.js fmt --check examples playground/app playground/tests
       - name: Compiled examples are up to date
         run: |
           npm run compile-examples

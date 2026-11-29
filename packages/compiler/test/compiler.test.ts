@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from '@babel/parser';
 import { describe, expect, it } from 'vitest';
-import { compile, fixAll, parseModule, scopeCss, stripTypes } from '../src/index.js';
+import { compile, fixAll, format, parseModule, scopeCss, stripTypes } from '../src/index.js';
 
 const EXAMPLES = join(import.meta.dirname, '../../../examples');
 
@@ -669,6 +669,42 @@ describe('source maps', () => {
     expect(at('<p>wait</p>')).toBe(12);
     expect(at('<p>{{this.n}}')).toBe(10);
     expect(at('Go</button>')).toBe(14);
+  });
+});
+
+describe('gx fmt', () => {
+  const all = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? all(join(dir, e.name)) : e.name.endsWith('.gx') ? [join(dir, e.name)] : []));
+  const files = all(EXAMPLES);
+
+  it('leaves the (formatted) examples as they are', () => {
+    for (const f of files) expect(format(readFileSync(f, 'utf8')).changed, f).toBe(false);
+  });
+
+  it('restores the indentation of every example from scratch', () => {
+    for (const f of files) {
+      const src = readFileSync(f, 'utf8');
+      const flat = src.replace(/^[ \t]+/gm, '');
+      const r = format(flat);
+      expect(r.skipped, f).toBeUndefined();
+      const a = src.split('\n');
+      const b = r.source.split('\n');
+      // Only lines inside multi-line attribute values are left alone.
+      const differing = a.filter((l, i) => l !== b[i]);
+      expect(differing.every((l) => /^\s*\{[^}]*\}"\s*$/.test(l) || /^\s+[\w-]+.*"$/.test(l)), `${f}: ${differing.join(' | ')}`).toBe(true);
+    }
+  });
+
+  it('is idempotent, trims trailing space and collapses blank lines', () => {
+    const messy = 'export default component A() {   \n\n\n      source n := 0\n<template>\n<p>\n{n}\n</p>\n</template>\n}\n\n\n';
+    const once = format(messy).source;
+    expect(once).toBe('export default component A() {\n\n  source n := 0\n  <template>\n    <p>\n      {n}\n    </p>\n  </template>\n}\n');
+    expect(format(once).changed).toBe(false);
+  });
+
+  it('keeps template literals and strings exactly', () => {
+    const src = 'fn f(): string => `a\n      b`\nexport default component A() {\n  <template>{f()}</template>\n}\n';
+    expect(format(src).source).toContain('`a\n      b`');
   });
 });
 

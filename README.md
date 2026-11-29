@@ -150,6 +150,12 @@ npx gx fix app
 
 `gx check --json` includes the same fix as edits (`fix.edits: [{ start, end, text }]`), for editors and agents.
 
+Format `.gx` files (re-indents from the code's brackets and the template's tags and blocks; never re-wraps). `--check` lists unformatted files and exits non-zero, for CI. If formatting would change what a file compiles to, it's left alone:
+
+```bash
+npx gx fmt app
+```
+
 Check without writing anything (exits non-zero on errors, for CI):
 
 ```bash

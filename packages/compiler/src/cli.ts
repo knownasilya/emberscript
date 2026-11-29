@@ -6,6 +6,7 @@ import { formatDiagnostic } from './format.js';
 import { CODES, explain } from './codes.js';
 import { DEFAULT_TYPES_DIR, writeTypes } from './types.js';
 import { fixAll, fixFor } from './fix.js';
+import { format } from './fmt.js';
 import { inlineSourceMapComment } from './sourcemap.js';
 
 
@@ -15,6 +16,7 @@ const USAGE = `Usage:
   gx compile <file-or-dir>... [--out <dir>] [--target gts|runtime] [--strict] [--source-map]
                                          Compile .gx files (next to each source, or into --out)
   gx fix <file-or-dir>... [--dry-run]    Apply the mechanical fixes (:=, drop, {on …}, …)
+  gx fmt <file-or-dir>... [--check]      Re-indent .gx files (--check: list unformatted files, exit 1)
   gx types [<dir>...] [--root <dir>] [--out <dir>]
                                          Write .gx-types/ for Glint: precise types for .gx imports
   gx explain <CODE>                      Explain a diagnostic code, with examples
@@ -78,6 +80,23 @@ function main(argv: string[]): number {
     const n = writeTypes(root, dirs.length ? dirs.map((d) => resolve(d)) : ['.'], outDir);
     process.stderr.write(`Wrote types for ${n} .gx file${n === 1 ? '' : 's'} to ${relative(process.cwd(), resolve(root, outDir)) || '.'}\n`);
     return 0;
+  }
+  if (command === 'fmt') {
+    const check = rest.includes('--check');
+    const files = collect(rest.filter((a) => !a.startsWith('--')));
+    let unformatted = 0;
+    for (const { file } of files) {
+      const source = readFileSync(file, 'utf8');
+      const name = relative(process.cwd(), file);
+      const r = format(source);
+      if (r.skipped) process.stderr.write(`${name}: ${r.skipped}\n`);
+      if (!r.changed) continue;
+      unformatted++;
+      if (check) process.stderr.write(`${name}: not formatted\n`);
+      else writeFileSync(file, r.source);
+    }
+    process.stderr.write(`${check ? `${unformatted} of ${files.length} files need formatting` : `Formatted ${unformatted} of ${files.length} files`}\n`);
+    return check && unformatted ? 1 : 0;
   }
   if (command === 'fix') {
     const dry = rest.includes('--dry-run');
