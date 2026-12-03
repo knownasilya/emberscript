@@ -787,6 +787,10 @@ Then open the URL Vite prints. Two more pages run `.gx` through the real Ember b
 - `/compiled` renders the examples compiled by `gx compile`, plus [`plugin-demo.gx`](playground/app/components/plugin-demo.gx), which is imported directly through the Vite plugin.
 - `/demo` is the [routing example](examples/routing), mirrored into `app/templates` by the plugin: `.gx` route templates with real URLs, `<LinkTo>`, `urlFor`, `isActive` and `navigate`.
 
+### Deploying it
+
+The playground builds to a static site (`npm run build && npm run build -w playground` → `playground/dist`), with `public/_redirects` sending every path to `index.html` so routes like `/compiled` and `/demo/posts/2` load directly. [`deploy-playground.yml`](.github/workflows/deploy-playground.yml) deploys it to Cloudflare Pages on every push to `main` (or by hand from the Actions tab), given the repository secrets `CLOUDFLARE_API_TOKEN` (with Cloudflare Pages: Edit) and `CLOUDFLARE_ACCOUNT_ID`.
+
 ## Repository layout
 
 ```
