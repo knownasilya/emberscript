@@ -506,7 +506,7 @@ class ComponentGen {
       const what = read.name === root ? `\`${root}\` is loading on first render` : `\`${read.name}\` waits for \`${root}\`, which is loading on first render`;
       this.report(
         'ASYNC_OUTSIDE_LOADING_BOUNDARY',
-        `${what}: wrap this part of the view in \`{#loading} … {else} … {/loading}\``,
+        `${what}: wrap this part of the view in \`{#await} … {else loading} … {/await}\``,
         read.start,
         read.end,
       );
@@ -514,7 +514,7 @@ class ComponentGen {
     for (const [root, read] of out.errors) {
       this.report(
         'UNHANDLED_FAILURE',
-        `\`${read.name}\` can fail${read.name === root ? '' : ` (it depends on \`${root}\`)`}: wrap this part of the view in \`{#errored} … {else as |e|} … {/errored}\`, or add \`catch (e) => …\` to the \`await\``,
+        `\`${read.name}\` can fail${read.name === root ? '' : ` (it depends on \`${root}\`)`}: wrap this part of the view in \`{#await} … {else error as |e|} … {/await}\`, or add \`catch (e) => …\` to the \`await\``,
         read.start,
         read.end,
       );
@@ -1504,6 +1504,11 @@ class ComponentGen {
     m = /^(@?[\w$]+(?:\.[\w$]+)*)$/.exec(sub);
     if (m) {
       const segs = sub.split('.');
+      if (segs.length === 1) {
+        // A module-level value (a const, fn or import): its own type.
+        const k = this.resolve(sub)?.kind;
+        return k === 'module' || k === 'module-io' ? `typeof ${sub}` : 'unknown';
+      }
       let base: string;
       let rest: string[];
       if (segs[0] === 'this' && segs.length > 2) {

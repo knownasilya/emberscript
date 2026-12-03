@@ -783,7 +783,7 @@ npm install
 npm start -w playground
 ```
 
-Then open the URL Vite prints. Two more pages run `.gx` through the real Ember build (the `.gts` target) rather than the in-browser compiler:
+Then open the URL Vite prints. `/` is the EmberScript homepage, itself written in EmberScript ([`app/site/index.gx`](playground/app/site/index.gx)): its counter runs the compiled example next to its source, and its checker section runs the compiler in the browser. The editor is at `/playground` (old `/#code=…` share links redirect there). Two more pages run `.gx` through the real Ember build (the `.gts` target) rather than the in-browser compiler:
 
 - `/compiled` renders the examples compiled by `gx compile`, plus [`plugin-demo.gx`](playground/app/components/plugin-demo.gx), which is imported directly through the Vite plugin.
 - `/demo` is the [routing example](examples/routing), mirrored into `app/templates` by the plugin: `.gx` route templates with real URLs, `<LinkTo>`, `urlFor`, `isActive` and `navigate`.

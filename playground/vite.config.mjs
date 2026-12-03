@@ -11,7 +11,13 @@ export default defineConfig({
   plugins: [
     // Compiles imported .gx files, and mirrors the routing example's route
     // templates into app/templates.
-    emberscript({ mirror: [{ from: '../examples/routing', to: 'app/templates' }] }),
+    emberscript({
+      mirror: [
+        { from: '../examples/routing', to: 'app/templates' },
+        // The homepage, app/site/index.gx → app/templates/index.gts.
+        { from: 'app/site', to: 'app/templates' },
+      ],
+    }),
     scopedCSS(),
     classicEmberSupport(),
     ember(),

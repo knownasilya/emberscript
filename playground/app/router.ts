@@ -7,6 +7,8 @@ export default class Router extends EmberRouter {
 }
 
 Router.map(function () {
+  // `/` is the homepage (app/site/index.gx); the editor is at /playground.
+  this.route('playground');
   this.route('compiled');
   // Route templates written in EmberScript: examples/routing/*.gx → app/templates/demo*.gts
   this.route('demo', function () {

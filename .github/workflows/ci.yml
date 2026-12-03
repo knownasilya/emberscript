@@ -22,7 +22,7 @@ jobs:
       - name: Compiled examples are up to date
         run: |
           npm run compile-examples
-          git diff --exit-code -- playground/app/components/compiled playground/app/templates/demo.gts playground/app/templates/demo
+          git diff --exit-code -- playground/app/components/compiled playground/app/templates/demo.gts playground/app/templates/demo playground/app/templates/index.gts
       - run: npm run check
       - name: Build the playground
         run: npm run build -w playground

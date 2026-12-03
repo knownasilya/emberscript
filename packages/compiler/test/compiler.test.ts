@@ -719,6 +719,13 @@ describe('nonEmpty', () => {
   });
 });
 
+describe('loops over module values', () => {
+  it('type the loop variable from the value (and terminate)', () => {
+    const out = gts("const ITEMS = [{ name: 'a' }]\nexport default component A() {\n  <template>{#each ITEMS as |i|}<b>{i.name.toUpperCase()}</b>{/each}</template>\n}\n");
+    expect(out).toContain('(NonNullable<typeof ITEMS> extends Iterable<infer U> ? U : any)');
+  });
+});
+
 describe('argument defaults', () => {
   const src = "type Size = 'sm' | 'md'\nexport default component B(@label: string, @size: Size = 'md', @tags: string[] = [], @id: string = `b-${@label}`) {\n  c = `b-${@size}`\n  <template><b id={@id} class={c}>{@tags.length}</b></template>\n}\n";
   it('reads go through a cached getter, typed as the argument', () => {

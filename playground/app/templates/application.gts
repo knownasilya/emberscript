@@ -1,6 +1,6 @@
 import { pageTitle } from 'ember-page-title';
 
 <template>
-  {{pageTitle "EmberScript playground"}}
+  {{pageTitle "EmberScript"}}
   {{outlet}}
 </template>

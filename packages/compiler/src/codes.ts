@@ -59,7 +59,7 @@ export const CODES: Record<string, CodeInfo> = {
     title: 'Loading data needs a {#loading} block',
     why: 'On first render the value is not there yet. Reading it unguarded shows `undefined` or crashes.',
     bad: '<h2>{user.name}</h2>',
-    good: '{#loading}\n  <h2>{user.name}</h2>\n{else}\n  <p>Loading…</p>\n{/loading}',
+    good: '{#await}\n  <h2>{user.name}</h2>\n{else loading}\n  <p>Loading…</p>\n{else error as |e|}\n  <p>{e.message}</p>\n{/await}',
   },
   UNHANDLED_FAILURE: {
     title: 'Data that can fail needs an {#errored} block or a catch',

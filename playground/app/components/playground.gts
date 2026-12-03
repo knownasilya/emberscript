@@ -118,7 +118,7 @@ export default class Playground extends Component {
   <template>
     <div class="app">
       <header class="topbar">
-        <h1><span class="logo">gx</span> EmberScript <span class="tag">playground</span></h1>
+        <h1><a href="/" class="home-link"><span class="logo">gx</span> EmberScript</a> <span class="tag">playground</span></h1>
         <select aria-label="Example" {{on "change" this.selectExample}}>
           {{#if (eq this.exampleId "custom")}}<option value="custom" selected>Your code</option>{{/if}}
           {{#each this.examples as |ex|}}
