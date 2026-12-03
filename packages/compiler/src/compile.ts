@@ -457,7 +457,7 @@ class ComponentGen {
     const c = this.c;
     for (const a of c.args) {
       if (this.bindings.has(`@${a.name}`)) this.report('DUPLICATE_NAME', `\`@${a.name}\` is declared twice`, a.span.start, a.span.end);
-      this.bindings.set(`@${a.name}`, { kind: 'arg', name: `@${a.name}` });
+      this.bindings.set(`@${a.name}`, { kind: 'arg', name: `@${a.name}`, defaulted: !!a.default });
     }
     for (const member of c.members) {
       if (member.kind === 'effect') continue;
@@ -492,6 +492,7 @@ class ComponentGen {
       this.origin = member.span;
       this.emitMember(member);
     }
+    this.emitArgDefaults();
     this.origin = null;
 
     // The view.
@@ -860,6 +861,35 @@ class ComponentGen {
       this.addMember(`get ${name}()${t} {\n  return ${guessed}(this, ${JSON.stringify(name)}, () => ${valueFn}(this.__${name}_s, '${kind}'));\n}`);
     }
     this.addMember(`__refresh_${name} = () => {\n  this.__${name}_v++;\n};`);
+  }
+
+  /**
+   * `@size: Size = 'md'` → a cached `__arg_size` getter (`this.args.size ??
+   * 'md'`), which every read of `@size` uses. Cached, so a default like `[]`
+   * is the same array on every read.
+   */
+  emitArgDefaults() {
+    for (const a of this.c.args) {
+      if (!a.default) continue;
+      this.origin = a.span;
+      const w = this.walk(a.default, { resolve: this.resolve, report: this.report, mode: 'expr', imperative: false, context: "an argument's default" });
+      if (w.reads.some((r) => r.name === `@${a.name}`)) {
+        this.report('ARG_DEFAULT_SELF', `the default of \`@${a.name}\` can't read \`@${a.name}\` itself`, a.default.start, a.default.start + a.default.text.length);
+      }
+      const code = `this.args.${a.name} ?? ${/^[\w$.'"\[\]-]+$/.test(w.code) ? w.code : `(${w.code})`}`;
+      const id = `__arg_${a.name}`;
+      if (this.gts) {
+        const cached = this.m.use('@glimmer/tracking', 'cached');
+        // Typed as the argument (never missing): a default of the wrong type
+        // fails here, and a function default gets its parameter types.
+        const tp = this.c.typeParams ? `<${splitTypeParams(this.c.typeParams).join(', ')}>` : '';
+        const t = a.type ? `: NonNullable<${this.c.name}Signature${tp}['Args']['${a.name}']>` : '';
+        this.addMember(`@${cached} get ${id}()${t} {\n  return ${code};\n}`);
+      } else {
+        this.addMember(`get ${id}() {\n  return ${this.m.rt('cached')}(this, ${JSON.stringify(id)}, () => ${code});\n}`);
+      }
+    }
+    this.origin = null;
   }
 
   emitAction(member: ActionMember, w: WalkResult) {
@@ -1517,7 +1547,9 @@ class ComponentGen {
     }
     if (n.type !== 'Identifier') return null;
     if (n.name.startsWith('\u00aa')) {
-      return this.resolve('@' + n.name.slice(1)) ? ['@' + n.name.slice(1), ...segs].join('.') : null;
+      const ab = this.resolve('@' + n.name.slice(1));
+      if (ab?.defaulted) return ['this', `__arg_${n.name.slice(1)}`, ...segs].join('.');
+      return ab ? ['@' + n.name.slice(1), ...segs].join('.') : null;
     }
     const b = this.resolve(n.name);
     if (!b) return null;
@@ -1548,7 +1580,7 @@ class ComponentGen {
     const c = this.c;
     const Resource = this.m.rt('Resource');
     const args = c.args.length
-      ? `{ ${c.args.map((a) => `${a.name}${a.optional ? '?' : ''}: ${a.type ?? 'unknown'}`).join('; ')} }`
+      ? `{ ${c.args.map((a) => `${a.name}${a.optional || a.default ? '?' : ''}: ${a.type ?? 'unknown'}`).join('; ')} }`
       : '{}';
     const tp = c.typeParams ? `<${c.typeParams}>` : '';
     const exp = this.gts && c.exported ? (c.isDefault ? 'export default ' : 'export ') : '';
@@ -1578,7 +1610,7 @@ class ComponentGen {
     if (this.elementTypes.has('*') && this.elementTypes.size > 1) this.elementTypes.delete('*');
     const element = this.elementTypes.size ? `\n  Element: ${[...this.elementTypes].map(elementOf).join(' | ')};` : '';
     const args = c.args.length
-      ? `{ ${c.args.map((a) => `${a.name}${a.optional ? '?' : ''}: ${a.type ?? 'unknown'}`).join('; ')} }`
+      ? `{ ${c.args.map((a) => `${a.name}${a.optional || a.default ? '?' : ''}: ${a.type ?? 'unknown'}`).join('; ')} }`
       : '{}';
     const tp = c.typeParams ? `<${c.typeParams}>` : '';
     const tpNames = c.typeParams ? `<${splitTypeParams(c.typeParams).join(', ')}>` : '';

@@ -68,6 +68,7 @@ Members come before the `<template>`, which is last.
 
 | Need | Use |
 | --- | --- |
+| an optional argument with a fallback | `component C(@size: Size = 'md')`, not `@size ?? 'md'` at each read |
 | state the user changes | `source x := …` |
 | state that starts from an argument and follows it | `source x = @arg` |
 | a value computed from others | `x = expr` |

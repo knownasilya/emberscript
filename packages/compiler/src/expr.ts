@@ -22,6 +22,8 @@ export type BindingKind =
 export interface Binding {
   kind: BindingKind;
   name: string;
+  /** An argument with a default: read through a generated getter. */
+  defaulted?: boolean;
 }
 
 /** Stands in for `@` in argument names while Babel parses the code. */
@@ -279,7 +281,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
         return `${name}.value`;
       case 'arg':
         result.reads.push({ name: '@' + name.slice(1), deferred: fnDepth > 0, start: abs(node), end: absEnd(node) });
-        return `this.args.${name.slice(1)}`;
+        return b.defaulted ? `this.__arg_${name.slice(1)}` : `this.args.${name.slice(1)}`;
       case 'local':
         result.locals.add(name);
         return null;

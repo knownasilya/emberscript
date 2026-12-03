@@ -168,6 +168,8 @@ export interface ArgDecl {
   name: string;
   optional: boolean;
   type: string | null;
+  /** `@size: Size = 'md'`: used when the caller passes nothing (or null). */
+  default: Src | null;
   span: Span;
 }
 

@@ -153,4 +153,21 @@ export default class List extends Component<Sig> {
     expect(t.source).toContain('{#if i},{/if}');
     expect(compile(t.source).diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
   });
+  it('turns argument fallbacks into declared defaults', () => {
+    const t = fromGts(`import Component from '@glimmer/component';
+interface Sig { Args: { size?: 'sm' | 'md'; label: string; tone?: string } }
+export default class Pill extends Component<Sig> {
+  get cls() { return \`pill-\${this.args.size ?? 'md'}\`; }
+  get big() { return (this.args.size ?? 'md') === 'md'; }
+  get tone() { return this.args.tone ?? 'plain'; }
+  <template><span class={{this.cls}}>{{@label}} {{@tone}}</span></template>
+}
+`, 'pill.gts');
+    expect(t.source).toContain("component Pill(@size: 'sm' | 'md' = 'md', @label: string, @tone?: string)");
+    expect(t.source).toContain('cls = `pill-${@size}`');
+    expect(t.source).toContain("big = (@size) === 'md'");
+    // @tone is also read bare in the template, so it keeps its fallback.
+    expect(t.source).toContain("this.args.tone ?? 'plain'".replace('this.args.', '@'));
+    expect(compile(t.source).diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+  });
 });

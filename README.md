@@ -224,6 +224,7 @@ A component declares its arguments with `@`, as in Glimmer. The declarations bec
 - `@todo` means the same in code and in the template. In code it compiles to `this.args.todo`.
 - Writing an argument is an error (`WRITE_TO_ARG`). To change a parent's state, the parent passes a callback.
 - `{yield}` renders the block passed between the component's tags.
+- An argument can have a default: `@size: Size = 'md'`. Callers may leave it out (or pass `null`), and inside the component `@size` is always a `Size`. The default is any pure expression, including other arguments (`@id: string = \`field-${@name}\``); it compiles to a cached getter, so a default like `[]` is the same array on every read, and TypeScript checks it against the declared type.
 
 ### Sources: `source name := value`
 

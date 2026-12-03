@@ -517,6 +517,28 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
     }
     for (const flag of pendingFlags.keys()) kinds.delete(flag);
     const ctor = cls.body.body.find((m: any) => m.type === 'ClassMethod' && m.kind === 'constructor');
+    // `this.args.x ?? fallback` everywhere `x` is read (with one fallback, and
+    // no bare `@x` in the template) becomes a declared default.
+    const argDefaults = new Map<string, string>();
+    {
+      const uses = new Map<string, { fallbacks: Set<string>; bare: number }>();
+      walkAst(cls, (n: any, parent: any) => {
+        if (n.type === 'MemberExpression' && n.object.type === 'MemberExpression' && n.object.object.type === 'ThisExpression' && n.object.property.name === 'args' && !n.computed) {
+          const u = uses.get(n.property.name) ?? { fallbacks: new Set(), bare: 0 };
+          uses.set(n.property.name, u);
+          const right = parent?.type === 'LogicalExpression' && parent.operator === '??' && parent.left === n ? parent.right : null;
+          if (right && !usesThisOrArgs(right)) u.fallbacks.add(text(right));
+          else u.bare++;
+        }
+      });
+      const tpl = template !== null ? tplText[template] : '';
+      for (const a of args) {
+        const u = uses.get(a.name);
+        if (!u || u.bare || u.fallbacks.size !== 1) continue;
+        if (new RegExp(`@${a.name}(?![\\w$])`).test(tpl)) continue;
+        argDefaults.set(a.name, [...u.fallbacks][0]);
+      }
+    }
     const ctorConverted: any[] = [];
     const ctorRest = ctor ? constructorCopies(ctor) : false;
 
@@ -588,7 +610,8 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
     }
     if (raw.length) notes.push(`${raw.length} class member(s) kept as written in \`class { … }\``);
 
-    const head = `${exported ? (isDefault ? 'export default ' : 'export ') : ''}component ${name}${args.length ? `(${args.map((a) => `@${a.name}${a.optional ? '?' : ''}: ${a.type}`).join(', ')})` : '()'} {`;
+    const head = `${exported ? (isDefault ? 'export default ' : 'export ') : ''}component ${name}${args.length ? `(${args.map((a) => (argDefaults.has(a.name) ? `@${a.name}: ${a.type} = ${argDefaults.get(a.name)}` : `@${a.name}${a.optional ? '?' : ''}: ${a.type}`)).join(', ')})` : '()'} {`;
+    if (argDefaults.size) notes.push(`argument fallbacks became defaults: ${[...argDefaults].map(([n, d]) => `\`@${n} = ${d}\``).join(', ')}`);
     // Members of the same kind (services, sources) sit together; others get a blank line.
     const parts: string[] = [];
     members.forEach((m, i) => {
@@ -778,6 +801,10 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
         if (n.type === 'VariableDeclarator') for (const v of patternNames(n.id)) if (kinds.has(v) && !shadow.has(v)) shadow.set(v, `${v}Value`);
       });
       walkAst(node, (n: any, parent: any) => {
+        if (n.type === 'LogicalExpression' && n.operator === '??' && n.left.type === 'MemberExpression' && n.left.object.type === 'MemberExpression' && n.left.object.object.type === 'ThisExpression' && n.left.object.property.name === 'args' && argDefaults.has(n.left.property.name)) {
+          edits.push({ start: n.start, end: n.end, text: `@${n.left.property.name}` });
+          return false;
+        }
         // `const { a, b } = this.args` → `const { a, b } = { a: @a, b: @b }`
         if (n.type === 'VariableDeclarator' && n.id.type === 'ObjectPattern' && n.init?.type === 'MemberExpression' && n.init.object.type === 'ThisExpression' && n.init.property.name === 'args') {
           const keys = n.id.properties.filter((p: any) => p.type === 'ObjectProperty').map((p: any) => p.key.name ?? p.key.value);
@@ -832,6 +859,15 @@ export function fromGts(source: string, filename = 'component.gts'): ConvertResu
       const covered = edits.length && !/\bthis\s*[.[]/.test(t.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, ''));
       if (usesThis && !covered) notes.push(`\`this\` is still used in: ${t.split('\n')[0].trim().slice(0, 60)}…`);
       return t;
+    }
+
+    function usesThisOrArgs(node: any): boolean {
+      let yes = false;
+      walkAst(node, (n: any) => {
+        if (n.type === 'ThisExpression') yes = true;
+        return !yes;
+      });
+      return yes;
     }
 
     function usesThis(node: any): boolean {

@@ -112,6 +112,7 @@ export const CODES: Record<string, CodeInfo> = {
   AFFECTS_TARGET: { title: '`affects x` takes a loaded value', why: '`affects` re-requests values bound with `x = await …` when the action succeeds; other values have nothing to re-request.' },
   AFFECTS_SYNTAX: { title: '`affects` syntax', why: 'List loaded values after the parameters: `action save() drop affects users, teams { … }`.' },
   NON_EMPTY_ARGS: { title: '`nonEmpty(x)` takes one value', why: '`nonEmpty(x)` is false for what JavaScript treats as false and for an empty array, as Glimmer\'s `{{#if}}` does.' },
+  ARG_DEFAULT_SELF: { title: "An argument's default can't read the argument", why: 'The default is what the argument is when it is missing, so it has to come from somewhere else: another argument, a member, or a constant.' },
   // Warnings: likely bugs.
   ARG_COPY: {
     title: 'A source copies an argument once',

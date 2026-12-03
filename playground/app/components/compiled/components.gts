@@ -1,7 +1,7 @@
 // Compiled from ../../../../examples/components.gx by EmberScript. Do not edit.
 import Component from '@glimmer/component';
+import { cached, tracked } from '@glimmer/tracking';
 import { on } from '@ember/modifier';
-import { tracked, cached } from '@glimmer/tracking';
 
 interface CardSignature {
   Args: { title: string };
@@ -22,13 +22,17 @@ class Card extends Component<CardSignature> {
 }
 
 interface StepperSignature {
-  Args: { value: number; onChange: (n: number) => void };
+  Args: { value: number; onChange: (n: number) => void; step?: number };
 }
 
 class Stepper extends Component<StepperSignature> {
-  __e1 = () => this.args.onChange(this.args.value - 1);
+  @cached get __arg_step(): NonNullable<StepperSignature['Args']['step']> {
+    return this.args.step ?? 1;
+  }
 
-  __e2 = () => this.args.onChange(this.args.value + 1);
+  __e1 = () => this.args.onChange(this.args.value - this.__arg_step);
+
+  __e2 = () => this.args.onChange(this.args.value + this.__arg_step);
 
   <template>
     <span class="stepper">
@@ -63,7 +67,7 @@ export default class App extends Component<AppSignature> {
   <template>
     <Card @title="Rectangle">
       <p>Width <Stepper @value={{this.width}} @onChange={{this.__e1}} /></p>
-      <p>Height <Stepper @value={{this.height}} @onChange={{this.__e2}} /></p>
+      <p>Height <Stepper @value={{this.height}} @step={{2}} @onChange={{this.__e2}} /></p>
       <p>Area: {{this.area}} ({{describe this.area}})</p>
     </Card>
   </template>

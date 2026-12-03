@@ -302,7 +302,12 @@ class Parser {
         if (comma === -1) comma = pEnd - 1;
         const part = trimSrc(src, k, comma);
         if (part.text) {
-          const m = /^@([A-Za-z_$][\w$]*)\s*(\?)?\s*(?::([\s\S]*))?$/.exec(part.text);
+          // `@name?: Type = default`: the default follows the first `=` at depth 0.
+          const eq = findAtDepth0(part.text, 0, (q) => part.text[q] === '=' && !'=>!<'.includes(part.text[q + 1] ?? '') && !'=!<>'.includes(part.text[q - 1] ?? '') && angleDepth(part.text, 0, q) === 0);
+          const head = eq === -1 ? part.text : part.text.slice(0, eq).trimEnd();
+          const def = eq === -1 ? null : trimSrc(src, part.start + eq + 1, part.start + part.text.length);
+          if (def && !def.text) this.fail('EMPTY_EXPRESSION', 'expected a default value after `=`', part.start + eq);
+          const m = /^@([A-Za-z_$][\w$]*)\s*(\?)?\s*(?::([\s\S]*))?$/.exec(head);
           if (!m) {
             this.fail(
               'ARGS',
@@ -311,7 +316,7 @@ class Parser {
               part.start + part.text.length,
             );
           }
-          args.push({ name: m[1], optional: !!m[2], type: m[3]?.trim() || null, span: { start: part.start, end: part.start + part.text.length } });
+          args.push({ name: m[1], optional: !!m[2], type: m[3]?.trim() || null, default: def, span: { start: part.start, end: part.start + part.text.length } });
         }
         k = comma + 1;
       }

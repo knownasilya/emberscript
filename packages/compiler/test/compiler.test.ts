@@ -719,6 +719,30 @@ describe('nonEmpty', () => {
   });
 });
 
+describe('argument defaults', () => {
+  const src = "type Size = 'sm' | 'md'\nexport default component B(@label: string, @size: Size = 'md', @tags: string[] = [], @id: string = `b-${@label}`) {\n  c = `b-${@size}`\n  <template><b id={@id} class={c}>{@tags.length}</b></template>\n}\n";
+  it('reads go through a cached getter, typed as the argument', () => {
+    const out = gts(src);
+    expect(out).toContain("@cached get __arg_size(): NonNullable<BSignature['Args']['size']> {\n    return this.args.size ?? 'md';");
+    expect(out).toContain('return this.args.tags ?? [];');
+    expect(out).toContain('return this.args.id ?? (`b-${this.args.label}`);');
+    expect(out).toContain('`b-${this.__arg_size}`');
+    expect(out).toContain('id={{this.__arg_id}}');
+    expect(out).toContain('{{this.__arg_tags.length}}');
+  });
+  it('makes the argument optional for callers', () => {
+    expect(gts(src)).toContain("Args: { label: string; size?: Size; tags?: string[]; id?: string };");
+  });
+  it("a default can't read its own argument", () => {
+    expect(codes('export default component B(@n: number = @n + 1) {\n  <template>{@n}</template>\n}\n')).toContain('ARG_DEFAULT_SELF');
+  });
+  it('types with `=>` and generics still parse', () => {
+    const out = gts('export default component B(@f: (x: number) => number = (x) => x * 2, @m: Map<string, number> = new Map()) {\n  <template>{@f(1)}{@m.size}</template>\n}\n');
+    expect(out).toContain('return this.args.f ?? ((x) => x * 2);');
+    expect(out).toContain('Args: { f?: (x: number) => number; m?: Map<string, number> };');
+  });
+});
+
 describe('cells and resources', () => {
   it('a top-level source is a shared cell', () => {
     const out = gts("export source n := 0\nexport default component A() {\n  <template><button {on \"click\" () => { n := n + 1 }}>{n}</button></template>\n}\n");

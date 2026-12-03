@@ -1,6 +1,8 @@
 // Components take @arguments and a block ({yield}). Arguments are read-only:
 // a child changes its parent's state by calling a callback the parent passed.
 // A <style> in a component is scoped to it (<style global> is not).
+// An argument can have a default: `@step: number = 1` is 1 when the caller
+// passes nothing.
 component Card(@title: string) {
   <template>
     <div class="card">
@@ -14,12 +16,12 @@ component Card(@title: string) {
   </template>
 }
 
-component Stepper(@value: number, @onChange: (n: number) => void) {
+component Stepper(@value: number, @onChange: (n: number) => void, @step: number = 1) {
   <template>
     <span class="stepper">
-      <button {on "click" () => @onChange(@value - 1)}>−</button>
+      <button {on "click" () => @onChange(@value - @step)}>−</button>
       <b>{@value}</b>
-      <button {on "click" () => @onChange(@value + 1)}>+</button>
+      <button {on "click" () => @onChange(@value + @step)}>+</button>
     </span>
   </template>
 }
@@ -34,7 +36,7 @@ export default component App() {
   <template>
     <Card @title="Rectangle">
       <p>Width <Stepper @value={width} @onChange={(n: number) => { width := n }} /></p>
-      <p>Height <Stepper @value={height} @onChange={(n: number) => { height := n }} /></p>
+      <p>Height <Stepper @value={height} @step={2} @onChange={(n: number) => { height := n }} /></p>
       <p>Area: {area} ({describe(area)})</p>
     </Card>
   </template>
