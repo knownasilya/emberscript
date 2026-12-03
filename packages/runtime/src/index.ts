@@ -175,48 +175,59 @@ export function nonEmpty<T>(v: T): v is Exclude<T, null | undefined | false | 0 
 // ---------------------------------------------------------------------------
 // Effects
 
-interface EffectRecord {
-  deps: unknown[];
-  cleanup: (() => void) | null;
+/**
+ * One effect of one component: owned by it in Ember's destroyable tree (as a
+ * resource is), so its cleanup runs when the dependencies change and when
+ * the component is destroyed.
+ */
+class EffectInstance {
+  deps: unknown[] | null = null;
+  cleanup: (() => void) | null = null;
+  run = 0;
+  constructor(owner: object) {
+    associateDestroyableChild(owner, this);
+    registerDestructor(this, () => this.stop());
+  }
+  stop() {
+    const c = this.cleanup;
+    this.cleanup = null;
+    c?.();
+  }
 }
 
-const effects = new WeakMap<object, Map<string, EffectRecord>>();
+const effectInstances = new WeakMap<object, Map<string, EffectInstance>>();
 
 /**
- * Runs `run` after render when `deps` change (and once on first render).
- * Read during rendering so that it re-runs when its dependencies change; the
- * body itself runs untracked, in a microtask. If the body returns a function,
- * it is called before the next run and when the component is destroyed.
+ * `effect (deps) { … }` / `effect { … }`: read from the template (which is
+ * what re-reads it when a dependency changes), it runs `run` after the
+ * render whenever `deps` differ from last time, after cleaning up the
+ * previous run.
  */
 export function effect(owner: object, key: string, deps: unknown[], run: () => unknown): string {
-  let map = effects.get(owner);
-  if (!map) {
-    effects.set(owner, (map = new Map()));
-    const records = map;
-    registerDestructor(owner, () => {
-      for (const r of records.values()) r.cleanup?.();
-    });
-  }
-  const prev = map.get(key);
-  if (!prev || prev.deps.length !== deps.length || prev.deps.some((d, i) => !Object.is(d, deps[i]))) {
-    const record: EffectRecord = { deps, cleanup: null };
-    map.set(key, record);
-    let done!: () => void;
-    hold(new Promise<void>((r) => (done = r)), 'effect');
-    queueMicrotask(async () => {
-      try {
-        prev?.cleanup?.();
-        if ((owner as { isDestroying?: boolean }).isDestroying) return;
-        const result = await run();
-        if (typeof result === 'function') {
-          if (map!.get(key) === record && !(owner as { isDestroying?: boolean }).isDestroying) record.cleanup = result as () => void;
-          else (result as () => void)();
-        }
-      } finally {
-        done();
-      }
-    });
-  }
+  let map = effectInstances.get(owner);
+  if (!map) effectInstances.set(owner, (map = new Map()));
+  let fx = map.get(key);
+  if (!fx) map.set(key, (fx = new EffectInstance(owner)));
+  const prev = fx.deps;
+  if (prev && prev.length === deps.length && prev.every((d, i) => Object.is(d, deps[i]))) return '';
+  fx.deps = deps;
+  const instance = fx;
+  const thisRun = ++instance.run;
+  let done!: () => void;
+  hold(new Promise<void>((r) => (done = r)), 'effect');
+  queueMicrotask(async () => {
+    try {
+      if (isDestroying(instance) || thisRun !== instance.run) return;
+      instance.stop();
+      const result = await run();
+      if (typeof result !== 'function') return;
+      // A newer run, or the component's destruction, makes this cleanup due now.
+      if (thisRun === instance.run && !isDestroying(instance)) instance.cleanup = result as () => void;
+      else (result as () => void)();
+    } finally {
+      done();
+    }
+  });
   return '';
 }
 
