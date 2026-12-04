@@ -3,8 +3,6 @@ import Component from '@glimmer/component';
 
 import { query } from '@warp-drive/utilities/json-api';
 
-import { LinkTo } from '@ember/routing';
-
 import type FeaturesService from 'playground/services/features';
 
 import type { Profile, Suggestion } from 'playground/lib/guard-types';

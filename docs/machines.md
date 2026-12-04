@@ -549,6 +549,12 @@ machine's states load each step's data.
    `previous`, it's kept for one transition. If it's read by a dominated
    state, it's kept until the machine leaves the part of the graph that
    can read it. Releasing it earlier is an optimisation for later.
-5. **Validation.** Prototype the reachability analysis (always, maybe,
-   previous) on this checkout and on a flow from a real app before
+5. **Validation.** Decided: prototype the reachability analysis (always,
+   maybe, previous) on this checkout and on a flow from a real app before
    building the runtime.
+
+## Decisions
+
+- **Machines compile to XState** (v6), and build on its actors: a state's
+  `load`/`defer` entries are invoked actors, aborted (by signal) when the
+  state is left, and child machines are spawned actors.

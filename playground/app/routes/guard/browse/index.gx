@@ -1,5 +1,4 @@
 // /guard/browse/:child_id: the candidate list.
-import { LinkTo } from '@ember/routing'
 import type { Profile } from 'playground/lib/guard-types'
 
 export default route GuardBrowseIndex {
@@ -11,7 +10,7 @@ export default route GuardBrowseIndex {
     <ul class="candidates">
       {#each candidates as |candidate|}
         <li>
-          <LinkTo @route="guard.browse.profile" @model={candidate.id}>{candidate.name}</LinkTo>, {candidate.age} · {candidate.church}
+          <Link @route="guard.browse.profile" @params={profile_id: candidate.id}>{candidate.name}</Link>, {candidate.age} · {candidate.church}
         </li>
       {/each}
     </ul>

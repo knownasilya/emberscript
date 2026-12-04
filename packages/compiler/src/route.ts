@@ -258,8 +258,17 @@ export function routeClass(
   const readsQuery = (e: LoadEntry, q: string) => new RegExp(`\\bquery\\.${q}\\b`).test(e.expr.text);
   const qp = item.query.map((q) => `${q.name}: { refreshModel: ${[...item.load, ...item.defer].some((e) => readsQuery(e, q.name))} }`);
 
+  const paramsType = `{ ${params.map((p) => `${p.name}${p.optional ? '?' : ''}: ${p.type}`).join('; ')} }`;
+  const queryType = `{ ${item.query.map((q) => `${q.name}: ${q.type}`).join('; ')} }`;
+  // Every query param is optional when navigating: missing ones take their default.
+  const queryNavType = `{ ${item.query.map((q) => `${q.name}?: ${q.type}`).join('; ')} }`;
   // Read by the route map generator (route-files.ts): the URL lives only here.
   code.push(`export const url = ${JSON.stringify(item.url)};`);
+  // Read by the route map generator too, to type navigation to this route.
+  code.push(`export const paramNames = ${JSON.stringify(params.map((p) => p.name))};`);
+  code.push(`export const queryNames = ${JSON.stringify(item.query.map((q) => q.name))};`);
+  code.push(note(`export type Params = ${paramsType};`));
+  code.push(note(`export type Query = ${queryNavType};`));
   code.push('');
   code.push(`export default class ${item.name}Route extends Route {`);
   code.push(`  @service declare store: Store;`);
@@ -269,8 +278,6 @@ export function routeClass(
   }
   if (qp.length) code.push(`  queryParams = { ${qp.join(', ')} };`);
   code.push('');
-  const paramsType = `{ ${params.map((p) => `${p.name}${p.optional ? '?' : ''}: ${p.type}`).join('; ')} }`;
-  const queryType = `{ ${item.query.map((q) => `${q.name}: ${q.type}`).join('; ')} }`;
   const inputs = note(`    const params = __urlParams(raw, ${spec(params, false)}) as ${paramsType};\n    const __query = __urlQuery(raw, ${spec(item.query, true)}) as ${queryType};`);
   if (item.before) {
     code.push(`  async beforeModel(transition: Transition) {`);
@@ -284,8 +291,16 @@ export function routeClass(
     code.push('');
   }
   code.push(`  async model(raw: Record<string, unknown>, transition: Transition) {`);
+  code.push(`    return this.#run(raw, __plan(this, transition));`);
+  code.push(`  }`);
+  code.push('');
+  code.push(`  /** Sends this route's cacheable requests ahead of a visit (\`<Link>\` on hover). */`);
+  code.push(`  async prefetch(raw: Record<string, unknown>): Promise<void> {`);
+  code.push(`    await this.#run(raw, __prefetchPlan(this)).catch(() => {});`);
+  code.push(`  }`);
+  code.push('');
+  code.push(`  async #run(raw: Record<string, unknown>, plan: __Plan) {`);
   code.push(inputs);
-  code.push(`    const plan = __plan(this, transition);`);
   code.push(
     routeName
       ? `    const parent = <N extends keyof __RouteModels>(name: N): __RouteModels[N] => this.modelFor(name) as __RouteModels[N];`
@@ -342,7 +357,7 @@ export function routeClass(
     "import type Transition from '@ember/routing/transition';",
     "import type RouterService from '@ember/routing/router-service';",
     "import type { Store } from '@warp-drive/core';",
-    "import { plan as __plan, abortPlan as __abortPlan, urlParams as __urlParams, urlQuery as __urlQuery, redirect as __redirect, notFound as __notFound, rawInputs as __rawInputs } from '@emberscript/runtime/routes';",
+    "import { plan as __plan, abortPlan as __abortPlan, urlParams as __urlParams, urlQuery as __urlQuery, redirect as __redirect, notFound as __notFound, rawInputs as __rawInputs, prefetchPlan as __prefetchPlan, type Plan as __Plan } from '@emberscript/runtime/routes';",
     ...(routeName ? ["import type { RouteModels as __RouteModels } from '@emberscript/runtime/routes';"] : []),
   ];
   for (const imp of imports) {

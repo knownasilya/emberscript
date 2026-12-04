@@ -14,6 +14,7 @@ import type {
   Severity,
   Src,
 } from './ast.js';
+import { checkLink, withRoutes, type RouteTable } from './route-check.js';
 import { BUILTINS, type Binding, type Read, type Resolver, type WalkResult, paramNames, walk } from './expr.js';
 import { parseModule } from './parse.js';
 import { parse as babelParse } from '@babel/parser';
@@ -48,6 +49,12 @@ export interface CompileOptions {
   rebaseImport?: (specifier: string) => string;
   /** A route's name (`users.show`), from where its files go: types `parent(…)` and registers its model. */
   routeName?: string;
+  /**
+   * The app's `route` files, by name, with their params and query params:
+   * `navigate`, `urlFor`, `isActive` and `<Link>` are checked against them.
+   * From `routeTable(appDir)`.
+   */
+  routes?: RouteTable;
 }
 
 export interface CompileResult {
@@ -82,6 +89,10 @@ interface RawDiag {
 }
 
 export function compile(source: string, options: CompileOptions = {}): CompileResult {
+  return withRoutes(options.routes, options.routeName, () => compileWith(source, options));
+}
+
+function compileWith(source: string, options: CompileOptions): CompileResult {
   let files: CompileResult['files'];
   const target = options.target ?? 'gts';
   const diags: RawDiag[] = [];
@@ -1256,6 +1267,63 @@ class ComponentGen {
     visit(nodes, depth);
   }
 
+  /**
+   * `<Link @route="users.show" @params={user_id: u.id} @query={tab: 'posts'}>`:
+   * the `<LinkTo>` arguments, and the modifier that prefetches the route
+   * when the pointer rests on the link or it gets focus.
+   */
+  linkParts(node: ElementNode, ctx: ViewCtx, out: RenderOut): string[] {
+    const attr = (n: string) => node.attrs.find((a) => a.name === n);
+    const route = attr('@route');
+    const params = attr('@params');
+    const query = attr('@query');
+    const prefetch = attr('@prefetch');
+    const sub = (a: Attr | undefined): string | null => {
+      if (!a) return null;
+      const v = objectSugar(a.value);
+      if (v.kind === 'string') return JSON.stringify(v.text);
+      if (v.kind !== 'expr') {
+        this.report('LINK_ARGS', `give \`${a.name}\` a value: \`${a.name}={…}\``, a.span.start, a.span.end);
+        return null;
+      }
+      const r = this.value(v.expr, ctx);
+      merge(out, { tpl: '', pending: r.pending, errors: r.errors });
+      return r.sub;
+    };
+    if (!route) {
+      this.report('LINK_ARGS', '`<Link>` needs `@route`: `<Link @route="users.show" @params={user_id: user.id}>`', node.span.start, node.span.start + 5);
+      return [];
+    }
+    const routeSub = sub(route) ?? '""';
+    const paramsSub = sub(params);
+    const querySub = sub(query);
+    // Checked against the app's route files when the name is written out.
+    if (route.value.kind === 'string') {
+      const astOf = (a: Attr | undefined) => {
+        const v = a && objectSugar(a.value);
+        if (v?.kind !== 'expr') return null;
+        return this.walk(v.expr, { mode: 'expr', imperative: false, resolve: this.resolve, report: () => {}, context: 'a link' }).ast;
+      };
+      checkLink(route.value.text, [route.span.start, route.span.end], astOf(params), astOf(query), () => [(params ?? query ?? route).span.start, (params ?? query ?? route).span.end], (c, m, st, en) => this.report(c, m, st, en));
+    }
+    const parts = [`@route=${route.value.kind === 'string' ? JSON.stringify(route.value.text) : `{{${routeSub}}}`}`];
+    if (paramsSub) {
+      const models = this.m.use('@emberscript/runtime/routes', 'gxLinkModels');
+      this.templateScope.add(models);
+      parts.push(`@models={{${models} ${routeSub} ${paramsSub}}}`);
+    }
+    if (querySub) parts.push(`@query={{${querySub}}}`);
+    const off = prefetch && prefetch.value.kind === 'expr' && prefetch.value.expr.text.trim() === 'false';
+    if (!off) {
+      const pre = this.m.use('@emberscript/runtime/routes', 'gxPrefetch');
+      this.templateScope.add(pre);
+      const pf = prefetch && prefetch.value.kind === 'expr' && prefetch.value.expr.text.trim() !== 'true' ? sub(prefetch) : null;
+      const call = `${pre} ${routeSub} ${paramsSub ?? '(hash)'} ${querySub ?? '(hash)'}`;
+      parts.push(pf ? `{{${pre} ${routeSub} ${paramsSub ?? '(hash)'} ${querySub ?? '(hash)'} enabled=${pf}}}` : `{{${call}}}`);
+    }
+    return parts;
+  }
+
   renderElement(node: ElementNode, ctx: ViewCtx): RenderOut {
     const out: RenderOut = { tpl: '', pending: new Map(), errors: new Map() };
     const rootName = node.tag.split('.')[0];
@@ -1283,7 +1351,13 @@ class ComponentGen {
     // The tag as written in the template: `<this.x.Y>` for a component held in
     // a binding, `<@x>` for one passed in, `<f.Field>` for a yielded one.
     let tag = node.tag;
-    if (isComponent) {
+    // `<Link>`: the built-in link to a route, with params by name and
+    // prefetching on hover. (An imported or local `Link` wins.)
+    const link = node.tag === 'Link' && !this.resolve('Link') ? this.linkParts(node, ctx, out) : null;
+    if (link) {
+      tag = this.m.use('@ember/routing', 'LinkTo');
+      this.templateScope.add(tag);
+    } else if (isComponent) {
       const b = this.resolve(rootName);
       if (!b) {
         const what = rootName.startsWith('@') ? `\`${rootName}\` is not an argument of this component` : `\`<${node.tag}>\` is not defined: define it with \`component ${rootName}\` or import it`;
@@ -1322,7 +1396,9 @@ class ComponentGen {
       }
       return `"${text}${suffix}"`;
     };
+    if (link) parts.push(...link);
     for (const attr of node.attrs) {
+      if (link && ['@route', '@params', '@query', '@prefetch'].includes(attr.name)) continue;
       if (attr.name === '...attributes') {
         parts.push('...attributes');
         // On a component, the element is that component's: typed as a DOM Element.
@@ -1334,7 +1410,7 @@ class ComponentGen {
           this.report('ARG_ON_ELEMENT', `\`${attr.name}\` is a component argument, but \`<${node.tag}>\` is an HTML element`, attr.span.start, attr.span.end);
           continue;
         }
-        parts.push(attr.value.kind === 'bool' ? `${attr.name}={{true}}` : `${attr.name}=${attrValue(attr.value)}`);
+        parts.push(attr.value.kind === 'bool' ? `${attr.name}={{true}}` : `${attr.name}=${attrValue(objectSugar(attr.value))}`);
         continue;
       }
       if (/^on[A-Z]/.test(attr.name) && !isComponent) {
@@ -1833,6 +1909,18 @@ function literal(ast: any): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * `@query={tab: 'posts', page: 2}`: an argument written as `key: value, …`
+ * is an object (that's never an expression on its own), so you don't need
+ * `{ {…} }`.
+ */
+function objectSugar(value: Attr['value']): Attr['value'] {
+  if (value.kind !== 'expr') return value;
+  const t = value.expr.text;
+  if (!/^\s*(?:[A-Za-z_$][\w$]*|"[^"]*"|'[^']*')\s*:(?!:)/.test(t) && !/^\s*\.\.\./.test(t)) return value;
+  return { ...value, expr: { text: `{${t}}`, start: value.expr.start - 1 } };
 }
 
 function wrapForArrow(code: string): string {

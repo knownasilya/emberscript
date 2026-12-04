@@ -217,6 +217,24 @@ export const CODES: Record<string, CodeInfo> = {
     bad: "load { user = findRecord('user', params.user_id) }",
     good: "load { user: User = findRecord('user', params.user_id) }",
   },
+  ROUTE_NAME: {
+    title: 'Navigation names a route that exists',
+    why: 'A route name is a string, so a typo only shows up when someone clicks the link. Names are checked against the app\'s `route` files.',
+    bad: "<Link @route=\"guard.brwose\">Browse</Link>",
+    good: "<Link @route=\"guard.browse\" @params={child_id: child.id}>Browse</Link>",
+  },
+  ROUTE_ARGS: {
+    title: 'Routes take their params by name',
+    why: 'Positional models break silently when a route gains a param or they\'re passed in the wrong order. By name, each one is checked against the route\'s URL, its parents\' included, and query params against its `query { … }`.',
+    bad: "navigate('guard.browse.profile', child.id, profile.id)",
+    good: "navigate('guard.browse.profile', { child_id: child.id, profile_id: profile.id })",
+  },
+  LINK_ARGS: {
+    title: '`<Link>` takes `@route`, `@params`, `@query` and `@prefetch`',
+    why: '`<Link>` is `<LinkTo>` with params by name and prefetching: it needs the route to link to.',
+    bad: '<Link>Home</Link>',
+    good: '<Link @route="index">Home</Link>',
+  },
 };
 
 export function explain(code: string): string | null {

@@ -204,23 +204,57 @@ Anyone can type `/posts/abc` or `?page=banana`, so params and query are
 
 ### Typed navigation
 
-The compiler knows every route: its name, its params' types and its
-query's types. It generates a route registry (in `.gx-types`, for Glint),
-so everything that navigates is checked:
+Every `route` file's params and query params end up in
+`app/router.generated.ts`, as a table the runtime reads and as types
+(`RouteParams`, `RouteQuery`), so navigation takes params **by name** and is
+checked twice: by the compiler against the app's route files, and by Glint.
 
 ```gx
-navigate('users.show', { user_id: '42' }, { query: { tab: 'activity' } })
-href = urlFor('posts.show', { post_id: 7 }, { query: { page: 2 } })
-<LinkTo @route="users.show" @model={user.id} @query={{ tab: 'posts' }}>…</LinkTo>
+navigate('guard.browse.profile', { child_id: child.id, profile_id: p.id })
+navigate('guard.invites', { query: { page: 2 }, replace: true })
+href = urlFor('guard.browse', { child_id: child.id })
+here = isActive('guard.browse')          // any child: params may be left out
+
+<Link @route="guard.browse" @params={child_id: child.id}>Browse</Link>
+<Link @route="guard.invites" @query={page: 2}>Next</Link>
 ```
 
-- **An unknown route name, a missing param, a param of the wrong type or
-  an unknown query parameter is a type error** (`ROUTE_NAME`,
-  `ROUTE_ARGS`), not a runtime "route not found".
-- **Params are passed by name** (`{ user_id }`), so a route with two
-  segments can't get them swapped.
-- **Renaming a route** updates every reference through the registry, with
-  your editor's rename.
+- `<Link>` is a built-in: `<LinkTo>` with `@params` by name, `@query`, and
+  prefetching (below). An imported or local `Link` takes precedence.
+- A route without params takes the options right after its name:
+  `navigate('guard.invites', { query: { page: 2 } })`.
+- `@params={child_id: child.id}` is an object: an argument written as
+  `key: value, …` is never an expression on its own, so it needs no
+  extra braces.
+- **Params shared with the current route can be left out.** In
+  `guard/browse/index.gx`, a link to `guard.browse.profile` needs only
+  `profile_id`; `child_id` comes from the URL, as with Ember's partial
+  models. The compiler knows which params the file's route shares with the
+  target.
+- `ROUTE_NAME`: an unknown route, with a suggestion when one is close.
+  Names that are nothing like a route file's may be routes written by hand
+  (`application`, an addon's), so they aren't flagged.
+- `ROUTE_ARGS`: a positional param, an unknown or missing param, an unknown
+  query param. A param of the wrong type is a Glint error.
+- Routes written by hand keep Ember's positional models.
+
+### Prefetching
+
+`<Link>` sends its route's requests when the pointer rests on it (80ms) or
+it gets focus, so following it finds them in WarpDrive's cache. Each route
+class has a `prefetch(raw)` that runs the same plan as `model()` with three
+differences:
+
+- only requests are sent: `await` entries and `fresh` requests (which
+  would be re-sent on arrival anyway) are skipped, along with anything
+  that reads them;
+- guards don't run, and nothing is redirected or shown;
+- it isn't tied to a transition: it never aborts the route's own plan, and
+  gives up after 10 seconds.
+
+The target's ancestors are prefetched too, unless they're already on
+screen. Hovering the same link again within 30 seconds does nothing.
+`@prefetch={false}` turns it off for one link.
 
 ### Parent routes' data
 
@@ -499,7 +533,9 @@ lives in `@emberscript/runtime/routes`.
 | `GUARD_WRITE` | A guard writes a source or query parameter |
 | `PARAM_TYPE`, `QUERY_TYPE` | A type the URL can't carry |
 | `PARAM_MISMATCH` | A declared param that isn't in the URL template, or disagrees with it about being optional |
-| `ROUTE_NAME`, `ROUTE_ARGS` | `navigate`, `urlFor` or `<LinkTo>` with an unknown route, missing or mistyped params, or unknown query parameters |
+| `ROUTE_NAME` | `navigate`, `urlFor`, `isActive` or `<Link>` with a route that doesn't exist (with a suggestion) |
+| `ROUTE_ARGS` | Positional, unknown or missing params, or unknown query params |
+| `LINK_ARGS` | `<Link>` without `@route`, or an argument without a value |
 | `PARENT_NOT_ANCESTOR` | `parent(name)` with a route that isn't an ancestor |
 | `LOAD_TYPE_REQUIRED` | A `load` or `defer` entry without a type |
 | `PARENT_NAME` | `parent(…)` without a string route name |
@@ -639,27 +675,37 @@ Implemented:
 - the route class, controller and substate files, from `gx compile` and
   the Vite mirror
 - the route map, `app/router.generated.ts`, from each file's `url`
+- typed navigation (`ROUTE_NAME`, `ROUTE_ARGS`), `<Link>` and prefetching
 
 Not yet:
 - partial re-runs (a param or query change re-runs the whole `model()`),
   `refresh(name)`, `affects`
-- `query.x := value` writes, `replace`
-- typed navigation (`ROUTE_NAME`, `ROUTE_ARGS`)
+- `query.x := value` writes
 - `LOAD_CHAIN`, `gx check --plan`, `ROUTE_AWAIT`, `REDIRECT_PLACE`
 - optional URL segments, `(…)`
 - route support in the playground's in-browser editor (it compiles to one
   module)
 
+## Decisions
+
+- **Route files live in `app/routes`**, and their name comes from the path.
+- **`load` and `defer` entries need a type** (`LOAD_TYPE_REQUIRED`): it's
+  what the page and children's `parent(…)` see.
+- **`url` is optional**: `/` for an index route, `/<file name>` otherwise.
+- **Query params are written only in handlers and links**
+  (`query.page := n` in an action or event handler, `<Link @query>`,
+  `navigate(…, { query })`), never in equations.
+- **Navigation takes params by name**, is checked against the route files,
+  and `<Link>` prefetches.
+
 ## Open questions
 
-1. **Query parameter writes from the template.** As designed,
-   `query.page := n` works in handlers anywhere in the route's template.
-   The alternative is to allow it only through links and
-   `navigate(…, { query })`, keeping every URL change visible as navigation.
-2. **Prefetching.** Sending a route's `load` requests when a link to it is
-   hovered or comes into view. WarpDrive's cache makes this cheap; it needs
-   a link component that knows the target route's plan.
-3. **`<template loading>` versus a skeleton in `<template>`.** With
+1. **Refreshing a parent route's data after an action.** An action in a
+   child route that changes what the parent loaded (accepting an invite
+   changes the parent's counts) needs a way to re-run the parent's entry.
+   Undecided: `affects parent('guard').invites`, a `refresh` in the action,
+   or WarpDrive cache invalidation alone.
+2. **`<template loading>` versus a skeleton in `<template>`.** With
    `load` kept small, the main template's `{#await}` boundaries often make
    a route-level loading view unnecessary. It's included for parity with
    Ember's loading substates.

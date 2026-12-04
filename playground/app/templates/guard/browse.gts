@@ -7,8 +7,6 @@ import type { AsyncState } from '@emberscript/runtime';
 
 import { query } from '@warp-drive/utilities/json-api';
 
-import { LinkTo } from '@ember/routing';
-
 import type FeaturesService from 'playground/services/features';
 
 import type { Profile, Suggestion } from 'playground/lib/guard-types';

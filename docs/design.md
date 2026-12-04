@@ -62,6 +62,13 @@ The view is lowered bottom-up. Each subtree reports the roots it reads that no b
 
 Because each boundary only lists the requests its body actually reads, independent parts of a page can load and fail independently.
 
+**Decided: a component's `load`/`defer` follows the same rule.** Reading a value that is still loading, outside an `{#await}` boundary, is an error at compile time, not a crash or an `undefined` at run time. The exception is a component whose `<template loading>` and `<template error>` gate the whole view, as a route's do: then the main template only renders once `load` has arrived. The rule reaches every way a value is read:
+
+- equations derived from it (their pending roots are the value's);
+- values passed to child components as arguments (the read is the parent's, so the parent needs the boundary, or passes the request's state for the child to handle);
+- actions, which run later: reading a value that hasn't arrived is a run-time error unless the action is disabled while it's pending (`pending(x)`);
+- effects, which don't run until their inputs have arrived.
+
 ## Writes and records
 
 Sources are Glimmer tracked fields, which track assignment of the whole value. So `:=` replaces a source, and `a.b := …` is refused. Deep tracking (for example with `trackedObject`) would change the semantics of plain objects stored in sources, and is left for later.

@@ -8,7 +8,11 @@
  * newer transition replaces this one, or when the route's model is
  * re-requested (a param or query change).
  */
+import { capabilities, setModifierManager } from '@ember/modifier';
 import { hold } from './index.js';
+import { linkModels, registerRoutes, routeArgs, routeEntry, type RouteEntry } from './route-table.js';
+
+export { linkModels, registerRoutes, type RouteEntry };
 
 interface StoreLike {
   request(req: Record<string, unknown>): PromiseLike<{ content: unknown }> & { abort?: () => void };
@@ -52,6 +56,16 @@ export interface EntryOptions {
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface RouteModels {}
 
+/**
+ * Every `route` file's params (its ancestors' included) and query params,
+ * by route name. `app/router.generated.ts` fills these in, which types
+ * `navigate`, `urlFor`, `isActive` and `<Link>`.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface RouteParams {}
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface RouteQuery {}
+
 /** A route's current plan, so leaving the route (or a newer plan) aborts it. */
 const plans = new WeakMap<object, Plan>();
 
@@ -63,8 +77,12 @@ export class Plan {
   #route: RouteLike;
   #load: Promise<unknown>[] = [];
 
-  constructor(route: RouteLike) {
+  /** A prefetch plan only sends cacheable requests, to warm the store. */
+  readonly prefetching: boolean;
+
+  constructor(route: RouteLike, options: { prefetch?: boolean } = {}) {
     this.#route = route;
+    this.prefetching = !!options.prefetch;
   }
 
   get signal(): AbortSignal {
@@ -79,6 +97,9 @@ export class Plan {
     const signal = this.signal;
     const p = Promise.all(deps).then(async (values) => {
       if (signal.aborted) throw abortError(name);
+      // Prefetching warms the store's cache: an awaited call isn't cached,
+      // and a `fresh` request is sent again on arrival anyway.
+      if (this.prefetching && (options.kind === 'await' || options.cache === 'fresh')) throw abortError(name);
       const value = await run({ signal }, ...values);
       if (options.kind !== 'request') return value as T;
       const req = { ...(value as Record<string, unknown>), signal } as Record<string, unknown>;
@@ -131,7 +152,8 @@ export class Plan {
       return model;
     } catch (e) {
       // One `load` entry failed: the page won't render, so stop the rest.
-      this.controller.abort();
+      // (A prefetch skips some entries on purpose; the rest still warm the cache.)
+      if (!this.prefetching) this.controller.abort();
       throw e;
     }
   }
@@ -303,3 +325,104 @@ export function redirect(route: RouteLike, _transition: unknown) {
     else route.router.transitionTo(...target);
   };
 }
+
+// ---------------------------------------------------------------------------
+// Prefetching
+
+/**
+ * A plan for prefetching: not tied to a transition, never aborts the
+ * route's own plan, and gives up after 10 seconds.
+ */
+export function prefetchPlan(route: RouteLike): Plan {
+  const p = new Plan(route, { prefetch: true });
+  const t = setTimeout(() => p.controller.abort(), 10_000);
+  p.whenSettled(() => clearTimeout(t));
+  return p;
+}
+
+interface OwnerLike {
+  lookup(name: string): unknown;
+}
+interface PrefetchRoute {
+  prefetch?(raw: Record<string, unknown>): Promise<void>;
+}
+
+const recent = new Map<string, number>();
+
+/**
+ * Sends the `load` and `defer` requests of `name` and of each ancestor
+ * that isn't already on screen, so following the link finds them cached.
+ * Entries that read an ancestor that isn't loaded yet are skipped.
+ */
+export function prefetchRoute(owner: OwnerLike, name: string, params: Record<string, unknown> = {}, query: Record<string, unknown> = {}): void {
+  const key = JSON.stringify([name, params, query]);
+  const now = Date.now();
+  if ((recent.get(key) ?? 0) > now - 30_000) return;
+  recent.set(key, now);
+  const router = owner.lookup('service:router') as { isActive(...args: unknown[]): boolean } | undefined;
+  const parts = name.split('.');
+  for (let i = 1; i <= parts.length; i++) {
+    const prefix = parts.slice(0, i).join('.');
+    const entry = routeEntry(prefix);
+    if (!entry) continue;
+    const own: Record<string, unknown> = {};
+    for (const p of entry.params) own[p] = params[p];
+    if (router && i < parts.length && router.isActive(...routeArgs([prefix, ...(entry.params.length ? [own] : [])]).args)) continue;
+    const route = owner.lookup(`route:${prefix}`) as PrefetchRoute | undefined;
+    void route?.prefetch?.({ ...own, ...query });
+  }
+}
+
+/**
+ * `{{gxPrefetch "name" params query}}`: prefetches a route when the pointer
+ * rests on the link or it gets focus (what `<Link>` adds).
+ */
+export const gxPrefetch = setModifierManager(
+  (owner: unknown) => ({
+    capabilities: capabilities('3.22'),
+    createModifier: () => ({ el: null as Element | null, args: [] as unknown[], enabled: true, off: () => {} }),
+    installModifier(state: { el: Element | null; args: unknown[]; enabled: boolean; off: () => void }, element: Element, args: { positional: unknown[]; named: Record<string, unknown> }) {
+      state.el = element;
+      state.args = args.positional;
+      state.enabled = args.named.enabled !== false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const go = () => {
+        if (!state.enabled) return;
+        const [name, params, query] = state.args as [string, Record<string, unknown> | undefined, Record<string, unknown> | undefined];
+        if (typeof name !== 'string') return;
+        prefetchRoute(owner as OwnerLike, name, params ?? {}, query ?? {});
+      };
+      // Hovering for a moment means intent; passing over a list doesn't.
+      const enter = () => {
+        timer = setTimeout(go, 80);
+      };
+      const leave = () => clearTimeout(timer);
+      element.addEventListener('pointerenter', enter);
+      element.addEventListener('pointerleave', leave);
+      element.addEventListener('focusin', go);
+      element.addEventListener('touchstart', go, { passive: true });
+      state.off = () => {
+        clearTimeout(timer);
+        element.removeEventListener('pointerenter', enter);
+        element.removeEventListener('pointerleave', leave);
+        element.removeEventListener('focusin', go);
+        element.removeEventListener('touchstart', go);
+      };
+    },
+    updateModifier(state: { args: unknown[]; enabled: boolean }, args: { positional: unknown[]; named: Record<string, unknown> }) {
+      state.args = args.positional;
+      state.enabled = args.named.enabled !== false;
+    },
+    destroyModifier(state: { off: () => void }) {
+      state.off();
+    },
+  }),
+  class GxPrefetch {},
+) as unknown as import('@glint/template').ModifierLike<{ Element: Element; Args: { Positional: [name: string, params?: object, query?: object]; Named: { enabled?: boolean } } }>;
+
+/**
+ * `<Link>`'s `@models` for `<LinkTo>`, from params by name. Params may be
+ * left out where they're shared with the current route (the compiler
+ * checks which).
+ */
+export const gxLinkModels = linkModels as <N extends string>(name: N, params?: N extends keyof RouteParams ? Partial<RouteParams[N]> : Record<string, unknown>) => unknown[];

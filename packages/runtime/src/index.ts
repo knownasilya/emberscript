@@ -10,6 +10,8 @@ import { getOwner, setOwner } from '@ember/owner';
 import { associateDestroyableChild, destroy, isDestroying, registerDestructor } from '@ember/destroyable';
 import { trackedMap, trackedObject } from '@ember/reactive/collections';
 import { capabilities, setModifierManager } from '@ember/modifier';
+import { routeArgs } from './route-table.js';
+import type { RouteParams, RouteQuery } from './routes.js';
 import type { ModifierLike } from '@glint/template';
 import { createCache, getValue } from '@glimmer/tracking/primitives/cache';
 import { buildWaiter } from '@ember/test-waiters';
@@ -534,6 +536,7 @@ interface Router {
   urlFor(...args: unknown[]): string;
   isActive(...args: unknown[]): boolean;
   transitionTo(...args: unknown[]): unknown;
+  replaceWith(...args: unknown[]): unknown;
 }
 
 /** Looks up the `router` service from a component's owner. */
@@ -543,19 +546,36 @@ export function routerFor(component: object): Router {
   return router;
 }
 
-/** `urlFor('posts.show', id)`: the URL for a route (reactive). */
-export function urlFor(router: Router, ...args: unknown[]): string {
-  return router.urlFor(...args);
+/**
+ * The arguments of `navigate`, `urlFor` and `isActive`. For a route written
+ * as a `route` file they're `(name, params, { query, replace })`, typed from
+ * `app/router.generated.ts`; any other route takes Ember's positional models.
+ */
+export type RouteArgs<N extends string> = N extends keyof RouteParams
+  ? keyof RouteParams[N] extends never
+    ? [options?: { query?: Partial<RouteQueryOf<N>>; replace?: boolean }]
+    : [params: RouteParams[N], options?: { query?: Partial<RouteQueryOf<N>>; replace?: boolean }]
+  : unknown[];
+type RouteQueryOf<N> = N extends keyof RouteQuery ? RouteQuery[N] : Record<string, never>;
+/** Like `RouteArgs`, but every param may be left out: `isActive('users.show')` means any user. */
+export type ActiveArgs<N extends string> = N extends keyof RouteParams
+  ? [params?: Partial<RouteParams[N]>, options?: { query?: Partial<RouteQueryOf<N>> }]
+  : unknown[];
+
+/** `urlFor('posts.show', { post_id })`: the URL for a route (reactive). */
+export function urlFor<N extends string>(router: Router, name: N, ...args: RouteArgs<N>): string {
+  return router.urlFor(...routeArgs([name, ...args]).args);
 }
 
 /** `isActive('posts')`: whether a route is currently active (reactive). */
-export function isActive(router: Router, ...args: unknown[]): boolean {
-  return router.isActive(...args);
+export function isActive<N extends string>(router: Router, name: N, ...args: ActiveArgs<N>): boolean {
+  return router.isActive(...routeArgs([name, ...args], true).args);
 }
 
-/** `navigate('posts.show', id)`: transitions to a route. */
-export async function navigate(router: Router, ...args: unknown[]): Promise<void> {
-  await router.transitionTo(...args);
+/** `navigate('posts.show', { post_id })`: transitions to a route. */
+export async function navigate<N extends string>(router: Router, name: N, ...args: RouteArgs<N>): Promise<void> {
+  const r = routeArgs([name, ...args]);
+  await (r.replace ? router.replaceWith(...r.args) : router.transitionTo(...r.args));
 }
 
 // ---------------------------------------------------------------------------

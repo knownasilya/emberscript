@@ -1,5 +1,5 @@
 import { module, test } from 'qunit';
-import { click, currentURL, visit } from '@ember/test-helpers';
+import { click, currentURL, triggerEvent, visit, waitUntil } from '@ember/test-helpers';
 import { setupApplicationTest } from 'ember-qunit';
 import { mock } from 'playground/lib/mock-api';
 import type RouterService from '@ember/routing/router-service';
@@ -51,5 +51,21 @@ module('Acceptance | guard routes', function (hooks) {
     const aborted = mock.log.filter((e) => e.status === 'aborted').map((e) => e.url);
     assert.ok(aborted.includes('/profiles/p2'), `aborted: ${aborted.join(', ')}`);
     assert.dom('main h2').hasText('Pending invites');
+  });
+
+  test('<Link> prefetches the route it points to', async function (assert) {
+    await visit('/guard/browse/c1');
+    const loads = () => mock.log.filter((e) => e.url === '/profiles/p3');
+    assert.strictEqual(loads().length, 0);
+    // Focus (or resting the pointer on it) sends the route's cacheable requests.
+    const link = [...document.querySelectorAll('main li a')].find((a) => a.textContent === 'Josiah')!;
+    await triggerEvent(link, 'focusin');
+    await waitUntil(() => loads().some((e) => e.status === 'ok'));
+    assert.ok(mock.log.some((e) => e.url.startsWith('/questions')), 'deferred requests are prefetched too');
+    assert.notOk(mock.log.some((e) => e.url.startsWith('/suggestions?') && e.url.includes('candidate=p3')), '`fresh` requests wait for the visit');
+    await click(link);
+    assert.strictEqual(currentURL(), '/guard/browse/c1/profile/p3');
+    assert.dom('main h3').hasText('Josiah, 24');
+    assert.strictEqual(loads().length, 1, `the visit used the prefetched profile: ${JSON.stringify(mock.log.map((e) => [e.url, e.status]))}`);
   });
 });

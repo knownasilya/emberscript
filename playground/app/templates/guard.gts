@@ -1,10 +1,10 @@
 // Compiled from ../routes/guard.gx by EmberScript. Do not edit.
 import { cached } from '@glimmer/tracking';
+import { gxPrefetch } from '@emberscript/runtime/routes';
+import { LinkTo } from '@ember/routing';
 import Component from '@glimmer/component';
 
 import { query } from '@warp-drive/utilities/json-api';
-
-import { LinkTo } from '@ember/routing';
 
 import MockPanel from 'playground/components/mock-panel';
 
@@ -38,8 +38,8 @@ export default class Guard extends Component<GuardSignature> {
       <header>
         <strong>Guardian</strong>
         <nav>
-          <LinkTo @route="guard.index">Children</LinkTo>
-          <LinkTo @route="guard.invites">Invites</LinkTo>
+          <LinkTo @route="guard.index" {{gxPrefetch "guard.index" (hash) (hash)}}>Children</LinkTo>
+          <LinkTo @route="guard.invites" {{gxPrefetch "guard.invites" (hash) (hash)}}>Invites</LinkTo>
         </nav>
         <span class="count">{{this.children.length}} under your care</span>
       </header>

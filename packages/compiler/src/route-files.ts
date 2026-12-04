@@ -9,6 +9,7 @@
  * Every file starts with a "Compiled from" header; a file without one is
  * never overwritten or removed, so hand-written routes are safe.
  */
+import type { RouteTable } from './route-check.js';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
@@ -89,6 +90,10 @@ export interface RouteUrl {
   url: string;
   /** Where it came from, for messages. */
   file: string;
+  /** Its query params' names. */
+  query?: string[];
+  /** Whether its class exports `Params`/`Query` types (for typed navigation). */
+  typed?: boolean;
 }
 
 interface Node {
@@ -153,7 +158,45 @@ export function buildRouteMap(routes: RouteUrl[]): { code: string; problems: str
   };
   emit(root, '', '  ', []);
 
-  const code = `/**
+  // The navigation table: each route's params (its ancestors' first, in
+  // URL order) and query params, at runtime and as types.
+  const byName = new Map(routes.map((r) => [r.name, r]));
+  const table: string[] = [];
+  const typeImports: string[] = [];
+  const paramTypes: string[] = [];
+  const queryTypes: string[] = [];
+  for (const r of [...routes].sort((a, b) => a.name.localeCompare(b.name))) {
+    const parts = r.name.split('.');
+    const chain = parts.map((_, i) => byName.get(parts.slice(0, i + 1).join('.'))).filter((x): x is RouteUrl => !!x);
+    const params = chain.flatMap((c) => paramsOf(c.url));
+    table.push(`  ${JSON.stringify(r.name)}: { params: ${JSON.stringify(params)}, query: ${JSON.stringify(r.query ?? [])} },`);
+    const typed = chain.filter((c) => c.typed);
+    const alias = (c: RouteUrl) => '__' + c.name.replace(/[^\w$]/g, '_');
+    for (const c of typed) {
+      const imp = `import type { Params as ${alias(c)}_P, Query as ${alias(c)}_Q } from './routes/${c.name.split('.').join('/')}';`;
+      if (!typeImports.includes(imp)) typeImports.push(imp);
+    }
+    paramTypes.push(`    ${JSON.stringify(r.name)}: ${typed.length ? typed.map((c) => `${alias(c)}_P`).join(' & ') : 'Record<string, never>'};`);
+    queryTypes.push(`    ${JSON.stringify(r.name)}: ${r.typed ? `${alias(r)}_Q` : 'Record<string, never>'};`);
+  }
+
+  const code = `import { registerRoutes } from '@emberscript/runtime/routes';
+${typeImports.join('\n')}
+
+registerRoutes({
+${table.join('\n')}
+});
+
+declare module '@emberscript/runtime/routes' {
+  interface RouteParams {
+${paramTypes.join('\n')}
+  }
+  interface RouteQuery {
+${queryTypes.join('\n')}
+  }
+}
+
+/**
  * The routes written as \`route\` files, mapped from each file's \`url\`.
  * Call it inside \`Router.map\`:
  *
@@ -188,7 +231,14 @@ export function readRouteUrls(appDir: string): RouteUrl[] {
         const m = /^export const url = ("(?:[^"\\]|\\.)*");$/m.exec(text);
         if (!m) continue;
         const name = relative(routesDir, path).replace(/\.ts$/, '').split(sep).join('.');
-        out.push({ name, url: JSON.parse(m[1]) as string, file: relative(process.cwd(), path) });
+        const q = /^export const queryNames = (\[.*\]);$/m.exec(text);
+        out.push({
+          name,
+          url: JSON.parse(m[1]) as string,
+          file: relative(process.cwd(), path),
+          query: q ? (JSON.parse(q[1]) as string[]) : [],
+          typed: /^export type Params = /m.test(text),
+        });
       }
     }
   };
@@ -226,4 +276,25 @@ export function appDirOf(template: string): string | null {
   const parts = template.split(sep);
   const at = parts.lastIndexOf('templates');
   return at < 0 ? null : parts.slice(0, at).join(sep);
+}
+
+/**
+ * The navigation table for the compiler's checks: each compiled `route`
+ * file's params (ancestors' first) and query params.
+ */
+export function routeTable(appDir: string): RouteTable {
+  const routes = readRouteUrls(appDir);
+  const byName = new Map(routes.map((r) => [r.name, r]));
+  const table: RouteTable = {};
+  for (const r of routes) {
+    const parts = r.name.split('.');
+    const chain = parts.map((_, i) => byName.get(parts.slice(0, i + 1).join('.'))).filter((x): x is RouteUrl => !!x);
+    table[r.name] = { params: chain.flatMap((c) => paramsOf(c.url)), query: r.query ?? [] };
+    // `guard` with an index child: navigating to it shows `guard.index`.
+    if (r.name.endsWith('.index')) {
+      const p = r.name.slice(0, -'.index'.length);
+      table[p] ??= { params: chain.slice(0, -1).flatMap((c) => paramsOf(c.url)), query: byName.get(p)?.query ?? [] };
+    }
+  }
+  return table;
 }

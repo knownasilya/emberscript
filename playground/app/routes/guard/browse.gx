@@ -9,7 +9,6 @@
 // - suggestions fill in after the page shows (defer),
 // - leaving the page aborts whatever is still loading.
 import { query } from '@warp-drive/utilities/json-api'
-import { LinkTo } from '@ember/routing'
 import type FeaturesService from 'playground/services/features'
 import type { Profile, Suggestion } from 'playground/lib/guard-types'
 
@@ -47,6 +46,6 @@ export default route GuardBrowse url '/browse/:child_id' {
     {else}
       <p>Couldn't load candidates: {e.message}</p>
     {/if}
-    <LinkTo @route="guard">Back to your children</LinkTo>
+    <Link @route="guard">Back to your children</Link>
   </template>
 }

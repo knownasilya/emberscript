@@ -176,3 +176,75 @@ describe('route decisions', () => {
     expect(compile(src, { routeName: 'guard.index' }).files!.route).toContain('export const url = "/";');
   });
 });
+
+describe('typed navigation', () => {
+  const routes = {
+    guard: { params: [], query: [] },
+    'guard.invites': { params: [], query: ['page'] },
+    'guard.browse': { params: ['child_id'], query: [] },
+    'guard.browse.profile': { params: ['child_id', 'profile_id'], query: [] },
+  };
+  const view = (body: string, routeName?: string) =>
+    compile(`component A(@id: string) {\n  <template>\n    ${body}\n  </template>\n}\n`, { routes, routeName }).diagnostics.map((d) => d.code + ': ' + d.message);
+
+  it('compiles <Link> to <LinkTo> with models by name and prefetching', () => {
+    const out = compile(`component A(@id: string) {\n  <template><Link @route="guard.browse" @params={child_id: @id} class="x">Go</Link></template>\n}\n`, { routes });
+    expect(out.diagnostics).toEqual([]);
+    expect(out.code).toContain("import { LinkTo } from '@ember/routing';");
+    expect(out.code).toMatch(/<LinkTo @route="guard.browse" @models=\{\{gxLinkModels "guard.browse" this.__e\d+\}\} \{\{gxPrefetch "guard.browse" this.__e\d+ \(hash\)\}\} class="x">Go<\/LinkTo>/);
+    expect(out.code).toContain('return {child_id: this.args.id};');
+  });
+
+  it('turns prefetching off with @prefetch={false}', () => {
+    const out = compile(`component A {\n  <template><Link @route="guard" @prefetch={false}>Go</Link></template>\n}\n`, { routes });
+    expect(out.code).not.toContain('gxPrefetch');
+  });
+
+  it('checks route names, with a suggestion when one is close', () => {
+    expect(view(`<Link @route="guard.brwose" @params={child_id: @id}>x</Link>`)).toEqual(['ROUTE_NAME: there\'s no route named `guard.brwose`: did you mean `guard.browse`?']);
+    expect(view(`<Link @route="guard.nope">x</Link>`)).toEqual(['ROUTE_NAME: there\'s no route named `guard.nope`']);
+    // Unrelated names may be routes written by hand.
+    expect(view(`<Link @route="settings">x</Link>`)).toEqual([]);
+  });
+
+  it('checks params by name, and query params', () => {
+    expect(view(`<Link @route="guard.browse">x</Link>`)).toEqual(['ROUTE_ARGS: `guard.browse` needs `child_id`: `@params={child_id: …}`']);
+    expect(view(`<Link @route="guard.browse" @params={childId: @id}>x</Link>`)[0]).toContain('has no param `childId`');
+    expect(view(`<Link @route="guard.invites" @query={pge: 2}>x</Link>`)[0]).toContain('has no query param `pge`');
+  });
+
+  it('lets a link leave out params it shares with the current route', () => {
+    expect(view(`<Link @route="guard.browse.profile" @params={profile_id: @id}>x</Link>`, 'guard.browse.index')).toEqual([]);
+    expect(view(`<Link @route="guard.browse.profile" @params={profile_id: @id}>x</Link>`)[0]).toContain('also needs `child_id`');
+  });
+
+  it('checks navigate, urlFor and isActive', () => {
+    const action = (call: string) =>
+      compile(`component A(@id: string) {\n  action go() {\n    ${call}\n  }\n  <template><button {on "click" go}>x</button></template>\n}\n`, { routes }).diagnostics.map((d) => d.code);
+    expect(action(`navigate('guard.browse', { child_id: @id })`)).toEqual([]);
+    expect(action(`navigate('guard.browse', 'c1')`)).toEqual(['ROUTE_ARGS']);
+    expect(action(`navigate('guard.invites', { query: { page: 2 } })`)).toEqual([]);
+    expect(action(`navigate('guard.invites', { page: 2 })`)).toEqual(['ROUTE_ARGS']);
+    expect(action(`navigate('guard.brows', { child_id: @id })`)).toEqual(['ROUTE_NAME']);
+    // isActive asks about any child when params are left out.
+    expect(view(`{isActive('guard.browse')}`)).toEqual([]);
+  });
+
+  it('exports the route\'s params and query types, and prefetch()', () => {
+    const out = compile(`export default route A url '/a/:id' (query { tab: string = 'x' }) {\n  load {\n    a: string = findRecord('a', params.id)\n  }\n  <template>x</template>\n}\nimport { findRecord } from '@warp-drive/utilities/json-api'\n`);
+    const cls = out.files!.route;
+    expect(cls).toContain('export const paramNames = ["id"];');
+    expect(cls).toContain('export const queryNames = ["tab"];');
+    expect(cls).toContain('export type Params = { id: string };');
+    expect(cls).toContain('export type Query = { tab?: string };');
+    expect(cls).toContain('async prefetch(raw: Record<string, unknown>): Promise<void> {');
+  });
+
+  it('registers the navigation table and its types in the map', () => {
+    const r = (name: string, url: string, query: string[] = []) => ({ name, url, file: `${name}.gx`, query, typed: true });
+    const { code } = buildRouteMap([r('a', '/a/:a_id'), r('a.b', '/b/:b_id', ['tab'])]);
+    expect(code).toContain('"a.b": { params: ["a_id","b_id"], query: ["tab"] },');
+    expect(code).toContain('"a.b": __a_P & __a_b_P;');
+    expect(code).toContain("import type { Params as __a_b_P, Query as __a_b_Q } from './routes/a/b';");
+  });
+});

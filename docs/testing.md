@@ -471,8 +471,8 @@ From fastest and most numerous to slowest and fewest:
 1. **Inline tests.** `test` blocks inside a component file (stripped from
    production builds) would put the test right under the code, as Rust and
    Vitest's in-source testing do. The cost is longer component files.
-2. **QUnit or Vitest.** `ember-qunit` is what Ember apps run today.
-   Vitest's browser mode is faster and has a better watch mode, but needs
+2. **QUnit or Vitest.** Decided: QUnit (`ember-qunit`), which is what
+   Ember apps run today. Vitest's browser mode can be revisited once it has
    an Ember integration.
 3. **How strict domain purity should be.** Enforcing it only under
    `app/domain/` is opt-in by folder. The alternative is a `domain` keyword

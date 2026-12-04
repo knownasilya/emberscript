@@ -3,14 +3,14 @@ import { create as __create } from '@emberscript/runtime/warp-drive';
 import { cached, tracked } from '@glimmer/tracking';
 import { when as __when, promiseState as __promiseState, value as __value, settle as __settle, guessed as __guessed, action as __action, truthy, actionPending as __actionPending, actionFailure as __actionFailure, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
 import { on } from '@ember/modifier';
+import { gxPrefetch } from '@emberscript/runtime/routes';
+import { LinkTo } from '@ember/routing';
 import Component from '@glimmer/component';
 import { service } from '@ember/service';
 import type { AsyncState, Transaction } from '@emberscript/runtime';
 import type { Store } from '@warp-drive/core';
 
 import { findRecord, query } from '@warp-drive/utilities/json-api';
-
-import { LinkTo } from '@ember/routing';
 
 import type { Profile, Question, Suggestion } from 'playground/lib/guard-types';
 
@@ -130,7 +130,7 @@ export default class GuardBrowseProfile extends Component<GuardBrowseProfileSign
           <p>No answers yet.</p>
         {{/each}}
       {{/if}}{{/if}}
-      <LinkTo @route="guard.browse.index">← All candidates</LinkTo>
+      <LinkTo @route="guard.browse.index" {{gxPrefetch "guard.browse.index" (hash) (hash)}}>← All candidates</LinkTo>
     </article>
     <style scoped>
       .done { color: #2f7d4f; }

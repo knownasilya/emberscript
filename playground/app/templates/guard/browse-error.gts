@@ -1,10 +1,10 @@
 // Compiled from ../../routes/guard/browse.gx by EmberScript. Do not edit.
 import { cached } from '@glimmer/tracking';
+import { gxPrefetch } from '@emberscript/runtime/routes';
+import { LinkTo } from '@ember/routing';
 import Component from '@glimmer/component';
 
 import { query } from '@warp-drive/utilities/json-api';
-
-import { LinkTo } from '@ember/routing';
 
 import type FeaturesService from 'playground/services/features';
 
@@ -29,6 +29,6 @@ export default class GuardBrowseError extends Component<GuardBrowseErrorSignatur
     {{else}}
       <p>Couldn't load candidates: {{this.e.message}}</p>
     {{/if}}
-    <LinkTo @route="guard">Back to your children</LinkTo>
+    <LinkTo @route="guard" {{gxPrefetch "guard" (hash) (hash)}}>Back to your children</LinkTo>
   </template>
 }

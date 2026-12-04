@@ -23,10 +23,11 @@
  *   startup and whenever a file changes.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { compile } from './compile.js';
 import { formatDiagnostic } from './format.js';
-import { appDirOf, rebaserFor, routeFilePaths, routeNameFor, writeRouteFiles, writeRouteMap } from './route-files.js';
+import { appDirOf, rebaserFor, routeFilePaths, routeNameFor, routeTable, writeRouteFiles, writeRouteMap } from './route-files.js';
+import type { RouteTable } from './route-check.js';
 import { DEFAULT_TYPES_DIR, TSCONFIG_HINT, tsconfigMissesTypes, writeTypes, writeTypesFor } from './types.js';
 
 export interface MirrorOption {
@@ -73,6 +74,16 @@ export function emberscript(options: EmberScriptOptions = {}) {
   let hinted = false;
   const mirrors = () => (options.mirror ?? []).map((m) => ({ from: resolve(root, m.from), to: resolve(root, m.to) }));
 
+  // The route table navigation is checked against, per app folder.
+  const tables = new Map<string, RouteTable>();
+  const appDirs = () => [...new Set(mirrors().map(({ to }) => appDirOf(join(to, 'x.gts'))).filter((d): d is string => !!d))];
+  const routesFor = (file: string): RouteTable | undefined => {
+    const app = appDirs().find((d) => file.startsWith(d + sep));
+    if (!app) return undefined;
+    if (!tables.has(app)) tables.set(app, routeTable(app));
+    return tables.get(app);
+  };
+
   /** Compiles one mirrored file; returns the diagnostics text, if any. */
   const mirrorFile = (file: string, from: string, to: string): string | null => {
     const dest = join(to, relative(from, file)).replace(GX, SUFFIX);
@@ -83,7 +94,7 @@ export function emberscript(options: EmberScriptOptions = {}) {
     }
     const source = readFileSync(file, 'utf8');
     const paths = routeFilePaths(dest);
-    const result = compile(source, { target: 'gts', filename: file, ...(paths ? { rebaseImport: rebaserFor(file, paths.route), routeName: routeNameFor(dest)! } : {}) });
+    const result = compile(source, { target: 'gts', filename: file, routes: routesFor(dest), ...(paths ? { rebaseImport: rebaserFor(file, paths.route), routeName: routeNameFor(dest)! } : {}) });
     const name = relative(root, file);
     const problems = result.diagnostics.map((d) => formatDiagnostic(d, source, name)).join('\n\n') || null;
     if (!result.ok) return problems;
@@ -102,8 +113,8 @@ export function emberscript(options: EmberScriptOptions = {}) {
 
   /** Regenerates `app/router.generated.ts` from the route files' URLs. */
   const mapRoutes = (report: (msg: string) => void) => {
-    const apps = new Set(mirrors().map(({ to }) => appDirOf(join(to, 'x.gts'))).filter((d): d is string => !!d));
-    for (const app of apps) {
+    tables.clear();
+    for (const app of appDirs()) {
       const problems = writeRouteMap(app);
       if (problems.length) report(problems.join('\n'));
     }
@@ -168,7 +179,7 @@ export function emberscript(options: EmberScriptOptions = {}) {
       const file = clean.slice(0, -SUFFIX.length);
       this.addWatchFile(file);
       const source = readFileSync(file, 'utf8');
-      const result = compile(source, { target: 'gts', filename: file });
+      const result = compile(source, { target: 'gts', filename: file, routes: routesFor(file) });
       const name = relative(root, file);
       for (const d of result.diagnostics.filter((d) => d.severity === 'warning')) this.warn(formatDiagnostic(d, source, name));
       const errors = result.diagnostics.filter((d) => d.severity === 'error');

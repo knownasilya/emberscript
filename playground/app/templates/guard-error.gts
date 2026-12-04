@@ -4,8 +4,6 @@ import Component from '@glimmer/component';
 
 import { query } from '@warp-drive/utilities/json-api';
 
-import { LinkTo } from '@ember/routing';
-
 import MockPanel from 'playground/components/mock-panel';
 
 import type { Profile } from 'playground/lib/guard-types';

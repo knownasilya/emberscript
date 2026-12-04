@@ -202,6 +202,9 @@ export const MockHandler: Handler = {
         throw new MockError('Mock API: the server returned 500 (simulated failure)', 500);
       }
       const content = respond(req);
+      // Like a real fetch: WarpDrive's cache policy reads the response's
+      // date, and treats a request without a response as expired.
+      context.setResponse(new Response(null, { status: 200, headers: { date: new Date().toUTCString() } }));
       mock.version++;
       mock.updateLog(entry, { status: 'ok', ms: Math.round(performance.now() - started) });
       return content as T;

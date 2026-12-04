@@ -136,4 +136,10 @@ export default route GuardBrowseProfile url '/profile/:profile_id' {
 - A line reads only lines above it; `load` can't read `defer`.
 - Every request is aborted when the user leaves first. Don't add your own
   `AbortController`.
+- Link with the built-in `<Link>`, and navigate with params **by name**:
+  `<Link @route="guard.browse" @params={child_id: child.id} @query={page: 2}>`,
+  `navigate('guard.browse', { child_id: child.id })`. Don't import `LinkTo`
+  or pass positional models. Params the current route shares with the
+  target can be left out. `<Link>` prefetches on hover and focus
+  (`@prefetch={false}` turns it off).
 - See `playground/app/routes/guard/` and `docs/routes.md`.

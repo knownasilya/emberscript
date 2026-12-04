@@ -4,13 +4,17 @@ import { service } from '@ember/service';
 import type Transition from '@ember/routing/transition';
 import type RouterService from '@ember/routing/router-service';
 import type { Store } from '@warp-drive/core';
-import { plan as __plan, abortPlan as __abortPlan, urlParams as __urlParams, urlQuery as __urlQuery, redirect as __redirect, notFound as __notFound, rawInputs as __rawInputs } from '@emberscript/runtime/routes';
+import { plan as __plan, abortPlan as __abortPlan, urlParams as __urlParams, urlQuery as __urlQuery, redirect as __redirect, notFound as __notFound, rawInputs as __rawInputs, prefetchPlan as __prefetchPlan, type Plan as __Plan } from '@emberscript/runtime/routes';
 import type { RouteModels as __RouteModels } from '@emberscript/runtime/routes';
 import { query } from '@warp-drive/utilities/json-api';
 import type FeaturesService from 'playground/services/features';
 import type { Profile, Suggestion } from 'playground/lib/guard-types';
 
 export const url = "/browse/:child_id";
+export const paramNames = ["child_id"];
+export const queryNames = [];
+export type Params = { child_id: string };
+export type Query = {  };
 
 export default class GuardBrowseRoute extends Route {
   @service declare store: Store;
@@ -30,9 +34,17 @@ export default class GuardBrowseRoute extends Route {
   }
 
   async model(raw: Record<string, unknown>, transition: Transition) {
+    return this.#run(raw, __plan(this, transition));
+  }
+
+  /** Sends this route's cacheable requests ahead of a visit (`<Link>` on hover). */
+  async prefetch(raw: Record<string, unknown>): Promise<void> {
+    await this.#run(raw, __prefetchPlan(this)).catch(() => {});
+  }
+
+  async #run(raw: Record<string, unknown>, plan: __Plan) {
     const params = __urlParams(raw, { child_id: { type: "string", optional: false } }) as { child_id: string };
     const __query = __urlQuery(raw, {  }) as {  };
-    const plan = __plan(this, transition);
     const parent = <N extends keyof __RouteModels>(name: N): __RouteModels[N] => this.modelFor(name) as __RouteModels[N];
     const notFound = __notFound;
     void parent; void notFound;

@@ -2,7 +2,6 @@
 // authenticated.guard routes. Its children's routes read what it loads
 // with parent('guard'), so they never request it again.
 import { query } from '@warp-drive/utilities/json-api'
-import { LinkTo } from '@ember/routing'
 import MockPanel from 'playground/components/mock-panel'
 import type { Profile } from 'playground/lib/guard-types'
 
@@ -16,8 +15,8 @@ export default route Guard {
       <header>
         <strong>Guardian</strong>
         <nav>
-          <LinkTo @route="guard.index">Children</LinkTo>
-          <LinkTo @route="guard.invites">Invites</LinkTo>
+          <Link @route="guard.index">Children</Link>
+          <Link @route="guard.invites">Invites</Link>
         </nav>
         <span class="count">{children.length} under your care</span>
       </header>

@@ -1,4 +1,5 @@
 import { parseExpression } from '@babel/parser';
+import { checkRouteCall } from './route-check.js';
 import { codeMask, findGuess, findWalrus, isIdentStart } from './scan.js';
 import type { Src } from './ast.js';
 
@@ -520,6 +521,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
         }
         if (ROUTER_BUILTINS.has(name)) {
           if (name === 'navigate') ioCheck(node, '`navigate(…)` (a route transition)', fnDepth, false);
+          checkRouteCall(name, node.arguments, (n) => [abs(n), absEnd(n)], opts.report);
           result.usesRouter = true;
           result.runtime.add(name);
           edits.push({ start: rel(callee), end: callee.end - P, text: `__${name}` });

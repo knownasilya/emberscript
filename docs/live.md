@@ -307,6 +307,8 @@ doesn't make `settled()` wait forever.
 
 ## Open questions
 
+These are deferred until live data is built; the design above stands.
+
 1. **Not yet.** A stream (or any request) that shouldn't start until
    something is set, like `asked` above. Options: `answer = when asked
    stream request(…)` with the value `undefined` until then, or starting

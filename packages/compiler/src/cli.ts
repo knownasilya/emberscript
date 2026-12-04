@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { compile } from './compile.js';
-import { appDirOf, rebaserFor, routeFilePaths, routeNameFor, writeRouteFiles, writeRouteMap } from './route-files.js';
+import { appDirOf, rebaserFor, routeFilePaths, routeMapPath, routeNameFor, routeTable, writeRouteFiles, writeRouteMap } from './route-files.js';
+import type { RouteTable } from './route-check.js';
 import { formatDiagnostic } from './format.js';
 import { CODES, explain } from './codes.js';
 import { DEFAULT_TYPES_DIR, writeTypes } from './types.js';
@@ -164,13 +165,26 @@ async function main(argv: string[]): Promise<number> {
   let warnings = 0;
   const files = collect(paths);
   const routeApps = new Set<string>();
+  // Navigation is checked against the app's route files, found by its
+  // generated route map (the nearest folder above with `router.generated.ts`).
+  const tables = new Map<string, RouteTable | undefined>();
+  const routesFor = (path: string): RouteTable | undefined => {
+    for (let dir = dirname(path); dir !== dirname(dir); dir = dirname(dir)) {
+      if (tables.has(dir)) return tables.get(dir);
+      if (existsSync(routeMapPath(dir))) {
+        tables.set(dir, routeTable(dir));
+        return tables.get(dir);
+      }
+    }
+    return undefined;
+  };
   for (const { file, base } of files) {
     const source = readFileSync(file, 'utf8');
     const name = relative(process.cwd(), file);
     const ext0 = target === 'gts' ? '.gts' : '.js';
     const dest0 = (out ? join(resolve(out), relative(base, file)) : file).replace(/\.gx$/, ext0);
     const paths = command === 'compile' && target === 'gts' ? routeFilePaths(resolve(dest0)) : null;
-    const result = compile(source, { filename: name, target, strict, ...(paths ? { rebaseImport: rebaserFor(resolve(file), paths.route), routeName: routeNameFor(resolve(dest0))! } : {}) });
+    const result = compile(source, { filename: name, target, strict, routes: routesFor(resolve(dest0)), ...(paths ? { rebaseImport: rebaserFor(resolve(file), paths.route), routeName: routeNameFor(resolve(dest0))! } : {}) });
     for (const d of result.diagnostics) {
       if (json) {
         const auto = fixFor(source, d);
