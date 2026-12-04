@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compile } from '../src/index.js';
+import { buildRouteMap } from '../src/route-files.js';
 
 const route = (body: string, head = '', urlPart = "url '/users/:user_id'") =>
   `import { findRecord, query } from '@warp-drive/utilities/json-api'\ntype User = { id: string; teamId: string }\n${head}\nexport default route UserShow ${urlPart} {\n${body}\n  <template><h1>{user.id}</h1></template>\n}\n`;
@@ -122,5 +123,44 @@ describe('route values, parents and notFound', () => {
 
   it('does not ask for a signal when nothing awaited does I/O', () => {
     expect(child(`  load {\n    x = await Promise.resolve(params.profile_id)\n  }`).diagnostics).toEqual([]);
+  });
+});
+
+describe('the route map', () => {
+  const r = (name: string, url: string) => ({ name, url, file: `${name}.gx` });
+
+  it('nests routes by name and takes paths from their URLs', () => {
+    const { code, problems } = buildRouteMap([
+      r('guard', '/guard'),
+      r('guard.index', '/'),
+      r('guard.invites', '/invites'),
+      r('guard.browse', '/browse/:child_id'),
+      r('guard.browse.index', '/'),
+      r('guard.browse.profile', '/profile/:profile_id'),
+    ]);
+    expect(problems).toEqual([]);
+    expect(code).toContain(
+      [
+        '  this.route("guard", function () {',
+        '    this.route("browse", { path: "/browse/:child_id" }, function () {',
+        '      this.route("profile", { path: "/profile/:profile_id" });',
+        '    });',
+        '    this.route("invites");',
+        '  });',
+      ].join('\n'),
+    );
+  });
+
+  it('refuses URLs that clash', () => {
+    const { problems } = buildRouteMap([r('a', '/a'), r('a.x', '/:id'), r('a.y', '/:slug'), r('a.x.z', '/z/:id')]);
+    expect(problems.join('\n')).toContain('both have the URL `/:slug`');
+    expect(problems.join('\n')).toContain('`:id` is already a param of a parent route');
+    expect(buildRouteMap([r('a.index', '/home')]).problems.join()).toContain("must be `url '/'`");
+    expect(buildRouteMap([r('a', 'a')]).problems.join()).toContain('must start with `/`');
+  });
+
+  it('records the URL in the route class', () => {
+    const out = compile(`export default route A url '/a/:id' {\n  <template>x</template>\n}\n`);
+    expect(out.files!.route).toContain('export const url = "/a/:id";');
   });
 });

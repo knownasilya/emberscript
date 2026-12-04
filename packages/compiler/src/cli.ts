@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { compile } from './compile.js';
-import { rebaserFor, routeFilePaths, routeNameFor, writeRouteFiles } from './route-files.js';
+import { appDirOf, rebaserFor, routeFilePaths, routeNameFor, writeRouteFiles, writeRouteMap } from './route-files.js';
 import { formatDiagnostic } from './format.js';
 import { CODES, explain } from './codes.js';
 import { DEFAULT_TYPES_DIR, writeTypes } from './types.js';
@@ -163,6 +163,7 @@ async function main(argv: string[]): Promise<number> {
   let errors = 0;
   let warnings = 0;
   const files = collect(paths);
+  const routeApps = new Set<string>();
   for (const { file, base } of files) {
     const source = readFileSync(file, 'utf8');
     const name = relative(process.cwd(), file);
@@ -194,12 +195,22 @@ async function main(argv: string[]): Promise<number> {
       } else if (target === 'gts') {
         try {
           for (const p of writeRouteFiles(resolve(file), resolve(destFile), result.files)) process.stderr.write(`wrote ${relative(process.cwd(), p)}\n`);
+          const app = appDirOf(resolve(destFile));
+          if (app && result.files?.route) routeApps.add(app);
         } catch (e) {
           process.stderr.write(`${(e as Error).message}\n`);
           errors++;
         }
       }
     }
+  }
+  // Route files: regenerate each app's route map from the compiled URLs.
+  for (const app of routeApps) {
+    for (const problem of writeRouteMap(app)) {
+      process.stderr.write(`${problem}\n`);
+      errors++;
+    }
+    process.stderr.write(`wrote ${relative(process.cwd(), join(app, 'router.generated.ts'))}\n`);
   }
   const summary = `${files.length} file${files.length === 1 ? '' : 's'}: ${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}`;
   if (json) process.stdout.write(JSON.stringify(all, null, 2) + '\n');

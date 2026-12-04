@@ -8,6 +8,8 @@ import { plan as __plan, abortPlan as __abortPlan, urlParams as __urlParams, url
 import type { RouteModels as __RouteModels } from '@emberscript/runtime/routes';
 import type { Profile } from 'playground/lib/guard-types';
 
+export const url = "/";
+
 export default class GuardBrowseIndexRoute extends Route {
   @service declare store: Store;
   @service('router') declare router: RouterService;

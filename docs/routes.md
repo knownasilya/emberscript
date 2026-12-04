@@ -2,8 +2,9 @@
 
 Status: partly implemented (branch `claude/emberscript-routes`); see
 [Implementation status](#implementation-status). Covers a single route: its
-URL inputs, the data it loads, and its views. The route map (`Router.map`)
-is out of scope for now and stays ordinary Ember.
+URL inputs, the data it loads, and its views. The route map is generated
+from each route file's `url` (see [The route map](#the-route-map)), so a
+URL is written in one place.
 
 A worked example lives in `examples/guard/`: four nested routes ported from
 a real app's guardian dashboard, running in the playground at `/guard`.
@@ -104,6 +105,36 @@ order, and each is optional except the main `<template>`:
    `<template error as |e|>`.
 
 The order is enforced (`ROUTE_ORDER`), so every route reads the same way.
+
+## The route map
+
+A route's name comes from its file's path, and its URL from its `url`:
+
+| File (mirrored to `app/templates`) | Name | `url` |
+| --- | --- | --- |
+| `guard.gx` | `guard` | `'/guard'` |
+| `guard/index.gx` | `guard.index` | `'/'` |
+| `guard/browse.gx` | `guard.browse` | `'/browse/:child_id'` |
+| `guard/browse/profile.gx` | `guard.browse.profile` | `'/profile/:profile_id'` |
+
+- **A `url` is relative to the parent route**, and nesting comes from the
+  folders. An index route's `url` is `'/'`.
+- **The compiler writes `app/router.generated.ts`** from every compiled
+  route, whenever one changes. `app/router.ts` calls it, next to any
+  routes that aren't `route` files:
+
+  ```ts
+  import emberscriptRoutes from './router.generated';
+
+  Router.map(function () {
+    this.route('about');            // a hand-written route
+    emberscriptRoutes.call(this);   // every `route` file
+  });
+  ```
+
+- **Conflicts are errors:** two sibling routes whose URLs match the same
+  paths (`/:id` and `/:slug`), an index whose `url` isn't `'/'`, a `url`
+  without a leading `/`, and a param that repeats an ancestor's name.
 
 ## The URL: path, params and query
 
@@ -601,12 +632,13 @@ Implemented:
 - `parent(name)`, typed through a registry, with the ancestor check
 - the route class, controller and substate files, from `gx compile` and
   the Vite mirror
+- the route map, `app/router.generated.ts`, from each file's `url`
 
 Not yet:
 - partial re-runs (a param or query change re-runs the whole `model()`),
   `refresh(name)`, `affects`
 - `query.x := value` writes, `replace`
-- typed navigation (`ROUTE_NAME`, `ROUTE_ARGS`) and the route map
+- typed navigation (`ROUTE_NAME`, `ROUTE_ARGS`)
 - `LOAD_CHAIN`, `gx check --plan`, `ROUTE_AWAIT`, `REDIRECT_PLACE`
 - optional URL segments, `(…)`
 - route support in the playground's in-browser editor (it compiles to one

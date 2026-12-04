@@ -255,6 +255,9 @@ export function routeClass(
   const readsQuery = (e: LoadEntry, q: string) => new RegExp(`\\bquery\\.${q}\\b`).test(e.expr.text);
   const qp = item.query.map((q) => `${q.name}: { refreshModel: ${[...item.load, ...item.defer].some((e) => readsQuery(e, q.name))} }`);
 
+  // Read by the route map generator (route-files.ts): the URL lives only here.
+  code.push(`export const url = ${JSON.stringify(item.url)};`);
+  code.push('');
   code.push(`export default class ${item.name}Route extends Route {`);
   code.push(`  @service declare store: Store;`);
   code.push(`  @service('router') declare router: RouterService;`);

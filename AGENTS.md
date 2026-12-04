@@ -100,7 +100,10 @@ Glimmer with single braces and JavaScript expressions: `{expr}`, `{bind x}`, `{#
 A `route` file is a route's page, data and URL in one place. Put it under a
 folder that's mirrored (or compiled) into `app/templates`; the route class,
 controller and substates are written to `app/routes`, `app/controllers` and
-`app/templates` for you. The route map stays in `app/router.ts`.
+`app/templates` for you, and the route map to `app/router.generated.ts`
+(called from `app/router.ts`). The `url` is the only place a URL is written:
+it's relative to the parent route, nesting comes from folders, and an
+index route's `url` is `'/'`. Don't add `route` files to `router.ts` by hand.
 
 ```gx
 import { findRecord, query } from '@warp-drive/utilities/json-api'

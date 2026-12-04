@@ -10,6 +10,8 @@ import { query } from '@warp-drive/utilities/json-api';
 import type FeaturesService from 'playground/services/features';
 import type { Profile, Suggestion } from 'playground/lib/guard-types';
 
+export const url = "/browse/:child_id";
+
 export default class GuardBrowseRoute extends Route {
   @service declare store: Store;
   @service('router') declare router: RouterService;

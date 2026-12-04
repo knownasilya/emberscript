@@ -9,8 +9,8 @@
  * Every file starts with a "Compiled from" header; a file without one is
  * never overwritten or removed, so hand-written routes are safe.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, relative, resolve, sep } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 export type RouteFileKind = 'route' | 'controller' | 'loading' | 'error';
 const KINDS: RouteFileKind[] = ['route', 'controller', 'loading', 'error'];
@@ -77,4 +77,153 @@ export function writeRouteFiles(source: string, template: string, files: Partial
     written.push(dest);
   }
   return written;
+}
+
+// ---------------------------------------------------------------------------
+// The route map
+
+export interface RouteUrl {
+  /** The route's name, from its path: `guard.browse`. */
+  name: string;
+  /** Its URL, relative to its parent route: `/browse/:child_id`. */
+  url: string;
+  /** Where it came from, for messages. */
+  file: string;
+}
+
+interface Node {
+  name: string;
+  url: string | null;
+  file: string | null;
+  children: Map<string, Node>;
+}
+
+/** `/browse/:child_id` → `/browse/:` (two URLs that match the same paths). */
+const shape = (url: string) => url.replace(/:[\w$]+/g, ':').replace(/\*[\w$]+/g, '*');
+const paramsOf = (url: string) => [...url.matchAll(/[:*]([\w$]+)/g)].map((m) => m[1]);
+
+/**
+ * Builds `Router.map` entries from routes' URLs. Each route's URL is
+ * relative to its parent; nesting comes from the names. Returns the code
+ * and the problems (conflicting URLs, an index that isn't `/`, a param
+ * that repeats an ancestor's).
+ */
+export function buildRouteMap(routes: RouteUrl[]): { code: string; problems: string[] } {
+  const problems: string[] = [];
+  const root: Node = { name: '', url: null, file: null, children: new Map() };
+  for (const r of [...routes].sort((a, b) => a.name.localeCompare(b.name))) {
+    let node = root;
+    for (const part of r.name.split('.')) {
+      let next = node.children.get(part);
+      if (!next) node.children.set(part, (next = { name: part, url: null, file: null, children: new Map() }));
+      node = next;
+    }
+    node.url = r.url;
+    node.file = r.file;
+    if (!r.url.startsWith('/')) problems.push(`${r.file}: \`url '${r.url}'\` must start with \`/\` (it's relative to the parent route)`);
+    if (node.name === 'index' && r.url !== '/') problems.push(`${r.file}: an index route's URL is its parent's, so it must be \`url '/'\` (found \`'${r.url}'\`)`);
+  }
+
+  const lines: string[] = [];
+  const emit = (node: Node, prefix: string, indent: string, inherited: string[]) => {
+    const seen = new Map<string, string>();
+    for (const child of node.children.values()) {
+      const full = prefix ? `${prefix}.${child.name}` : child.name;
+      if (child.url != null && child.name !== 'index') {
+        const key = shape(child.url);
+        const other = seen.get(key);
+        if (other) problems.push(`${child.file}: \`${full}\` and \`${other}\` both have the URL \`${child.url}\`, so only one could ever be reached`);
+        else seen.set(key, full);
+      }
+      const own = child.url ? paramsOf(child.url) : [];
+      for (const p of own) {
+        if (inherited.includes(p)) problems.push(`${child.file}: \`:${p}\` is already a param of a parent route; give \`${full}\`'s param another name`);
+      }
+      // An index route is implied by its parent having children.
+      if (child.name === 'index' && child.children.size === 0) continue;
+      const opts = child.url != null && child.url !== `/${child.name}` ? `, { path: ${JSON.stringify(child.url)} }` : '';
+      if (child.children.size) {
+        lines.push(`${indent}this.route(${JSON.stringify(child.name)}${opts}, function () {`);
+        emit(child, full, indent + '  ', [...inherited, ...own]);
+        lines.push(`${indent}});`);
+      } else {
+        lines.push(`${indent}this.route(${JSON.stringify(child.name)}${opts});`);
+      }
+    }
+  };
+  emit(root, '', '  ', []);
+
+  const code = `/**
+ * The routes written as \`route\` files, mapped from each file's \`url\`.
+ * Call it inside \`Router.map\`:
+ *
+ *   Router.map(function () {
+ *     emberscriptRoutes.call(this);
+ *   });
+ */
+interface RouterDSL {
+  route(name: string, callback?: (this: RouterDSL) => void): void;
+  route(name: string, options: { path?: string }, callback?: (this: RouterDSL) => void): void;
+}
+
+export default function emberscriptRoutes(this: RouterDSL): void {
+${lines.join('\n')}
+}
+`;
+  return { code, problems };
+}
+
+/** The URLs of the compiled route classes under `app/routes`. */
+export function readRouteUrls(appDir: string): RouteUrl[] {
+  const routesDir = join(appDir, 'routes');
+  const out: RouteUrl[] = [];
+  const visit = (dir: string) => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir)) {
+      const path = join(dir, entry);
+      if (statSync(path).isDirectory()) visit(path);
+      else if (path.endsWith('.ts')) {
+        const text = readFileSync(path, 'utf8');
+        if (!HEADER.test(text)) continue;
+        const m = /^export const url = ("(?:[^"\\]|\\.)*");$/m.exec(text);
+        if (!m) continue;
+        const name = relative(routesDir, path).replace(/\.ts$/, '').split(sep).join('.');
+        out.push({ name, url: JSON.parse(m[1]) as string, file: relative(process.cwd(), path) });
+      }
+    }
+  };
+  visit(routesDir);
+  return out;
+}
+
+/** The generated map's path for an app folder. */
+export const routeMapPath = (appDir: string) => join(appDir, 'router.generated.ts');
+
+/**
+ * Writes `app/router.generated.ts` from the compiled route classes. Returns the
+ * problems, if any (the map is written anyway).
+ */
+export function writeRouteMap(appDir: string): string[] {
+  const routes = readRouteUrls(appDir);
+  const dest = routeMapPath(appDir);
+  if (!routes.length) {
+    if (existsSync(dest) && HEADER_MAP.test(readFileSync(dest, 'utf8'))) rmSync(dest);
+    return [];
+  }
+  const { code, problems } = buildRouteMap(routes);
+  const text = `// Generated by EmberScript from the \`url\` of each route file. Do not edit.\n${code}`;
+  if (existsSync(dest) && !HEADER_MAP.test(readFileSync(dest, 'utf8'))) {
+    return [`${dest} exists and wasn't written by EmberScript; move it so the route map can be generated`];
+  }
+  if (!existsSync(dest) || readFileSync(dest, 'utf8') !== text) writeFileSync(dest, text);
+  return problems;
+}
+
+const HEADER_MAP = /^\/\/ Generated by EmberScript from the `url` of each route file\./;
+
+/** The app folder (`app`) of a template path under `app/templates`. */
+export function appDirOf(template: string): string | null {
+  const parts = template.split(sep);
+  const at = parts.lastIndexOf('templates');
+  return at < 0 ? null : parts.slice(0, at).join(sep);
 }

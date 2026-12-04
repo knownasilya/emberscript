@@ -9,6 +9,8 @@ import type { RouteModels as __RouteModels } from '@emberscript/runtime/routes';
 import { findRecord, query } from '@warp-drive/utilities/json-api';
 import type { Profile, Question, Suggestion } from 'playground/lib/guard-types';
 
+export const url = "/profile/:profile_id";
+
 export default class GuardBrowseProfileRoute extends Route {
   @service declare store: Store;
   @service('router') declare router: RouterService;

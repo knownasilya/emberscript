@@ -1,5 +1,6 @@
 import EmberRouter from '@embroider/router';
 import config from 'playground/config/environment';
+import emberscriptRoutes from './router.generated';
 
 export default class Router extends EmberRouter {
   location = config.locationType;
@@ -15,12 +16,7 @@ Router.map(function () {
     this.route('posts');
     this.route('post', { path: '/posts/:post_id' });
   });
-  // `route` files: examples/guard/**/*.gx → app/routes, app/templates.
-  this.route('guard', function () {
-    this.route('invites');
-    this.route('browse', { path: '/browse/:child_id' }, function () {
-      this.route('profile', { path: '/profile/:profile_id' });
-    });
-  });
+  // `route` files (examples/guard/**/*.gx): their URLs, from router.generated.ts.
+  emberscriptRoutes.call(this);
   // Add route declarations here
 });

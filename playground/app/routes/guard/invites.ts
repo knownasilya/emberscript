@@ -9,6 +9,8 @@ import type { RouteModels as __RouteModels } from '@emberscript/runtime/routes';
 import { query } from '@warp-drive/utilities/json-api';
 import type { Invite } from 'playground/lib/guard-types';
 
+export const url = "/invites";
+
 export default class GuardInvitesRoute extends Route {
   @service declare store: Store;
   @service('router') declare router: RouterService;

@@ -26,7 +26,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { compile } from './compile.js';
 import { formatDiagnostic } from './format.js';
-import { rebaserFor, routeFilePaths, routeNameFor, writeRouteFiles } from './route-files.js';
+import { appDirOf, rebaserFor, routeFilePaths, routeNameFor, writeRouteFiles, writeRouteMap } from './route-files.js';
 import { DEFAULT_TYPES_DIR, TSCONFIG_HINT, tsconfigMissesTypes, writeTypes, writeTypesFor } from './types.js';
 
 export interface MirrorOption {
@@ -100,6 +100,15 @@ export function emberscript(options: EmberScriptOptions = {}) {
     return problems;
   };
 
+  /** Regenerates `app/router.generated.ts` from the route files' URLs. */
+  const mapRoutes = (report: (msg: string) => void) => {
+    const apps = new Set(mirrors().map(({ to }) => appDirOf(join(to, 'x.gts'))).filter((d): d is string => !!d));
+    for (const app of apps) {
+      const problems = writeRouteMap(app);
+      if (problems.length) report(problems.join('\n'));
+    }
+  };
+
   const mirrorAll = (report: (msg: string) => void) => {
     for (const { from, to } of mirrors()) {
       if (!existsSync(from)) continue;
@@ -108,6 +117,7 @@ export function emberscript(options: EmberScriptOptions = {}) {
         if (problems) report(problems);
       }
     }
+    mapRoutes(report);
   };
 
   return {
@@ -189,6 +199,7 @@ export function emberscript(options: EmberScriptOptions = {}) {
           const problems = mirrorFile(file, from, to);
           if (problems) console.warn(`\n${problems}\n`);
         }
+        if (mirrored) mapRoutes((msg) => console.warn(`\n${msg}\n`));
       };
       server.watcher.on('add', onChange);
       server.watcher.on('change', onChange);
