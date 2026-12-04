@@ -1,0 +1,223 @@
+/**
+ * The runtime of `route` files: the loading plan behind `model()`, URL
+ * validation, and `redirect` for guards.
+ *
+ * The plan sends every entry as soon as the entries it reads have arrived,
+ * so independent requests go out together. Every request carries the
+ * plan's abort signal, which is aborted when the route is left, when a
+ * newer transition replaces this one, or when the route's model is
+ * re-requested (a param or query change).
+ */
+import { hold } from './index.js';
+
+interface StoreLike {
+  request(req: Record<string, unknown>): PromiseLike<{ content: unknown }> & { abort?: () => void };
+}
+
+interface RouteLike {
+  store: StoreLike;
+  router: { transitionTo(...args: unknown[]): unknown; replaceWith(...args: unknown[]): unknown };
+}
+
+interface TransitionLike {
+  isAborted?: boolean;
+  promise?: PromiseLike<unknown>;
+}
+
+export interface EntryOptions {
+  /** `request`: the value is a request for the store; `await`: a promise. */
+  kind: 'request' | 'await';
+  cache?: 'fresh' | 'background';
+  fallback?: (error: unknown) => unknown;
+}
+
+/** A route's current plan, so leaving the route (or a newer plan) aborts it. */
+const plans = new WeakMap<object, Plan>();
+
+export class Plan {
+  readonly controller = new AbortController();
+  #route: RouteLike;
+  #load: Promise<unknown>[] = [];
+
+  constructor(route: RouteLike) {
+    this.#route = route;
+  }
+
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+
+  /**
+   * Starts an entry once `deps` have arrived. Returns the entry's value:
+   * the response's data for a request, the resolved value for `await`.
+   */
+  entry<T>(name: string, block: 'load' | 'defer', deps: Promise<unknown>[], run: (ctx: { signal: AbortSignal }, ...deps: any[]) => unknown, options: EntryOptions): Promise<T> {
+    const signal = this.signal;
+    const p = Promise.all(deps).then(async (values) => {
+      if (signal.aborted) throw abortError(name);
+      const value = await run({ signal }, ...values);
+      if (options.kind === 'await') return value as T;
+      const req = { ...(value as Record<string, unknown>), signal } as Record<string, unknown>;
+      if (options.cache === 'fresh') req.cacheOptions = { ...(req.cacheOptions as object), reload: true };
+      if (options.cache === 'background') req.cacheOptions = { ...(req.cacheOptions as object), backgroundReload: true };
+      const response = await this.#route.store.request(req);
+      return ((response.content as { data?: unknown })?.data ?? response.content) as T;
+    });
+    const result = (options.fallback
+      ? p.catch((e) => {
+          if (isAbort(e)) throw e;
+          return options.fallback!(e);
+        })
+      : p) as Promise<T>;
+    if (block === 'load') this.#load.push(result);
+    else {
+      // A deferred value that fails, or is aborted, is shown where it's
+      // read; it must not count as an unhandled rejection meanwhile.
+      result.catch(() => {});
+      hold(result, `defer ${name}`);
+    }
+    return result;
+  }
+
+  /**
+   * Waits for the `load` entries and returns the model: load values
+   * resolved, defer values as promises.
+   */
+  async settle(load: Record<string, Promise<unknown>>, defer: Record<string, Promise<unknown>>, extra: Record<string, unknown>): Promise<Record<string, unknown>> {
+    try {
+      const keys = Object.keys(load);
+      const values = await Promise.all(keys.map((k) => load[k]));
+      const model: Record<string, unknown> = { ...extra, ...defer };
+      keys.forEach((k, i) => (model[k] = values[i]));
+      return model;
+    } catch (e) {
+      // One `load` entry failed: the page won't render, so stop the rest.
+      this.controller.abort();
+      throw e;
+    }
+  }
+}
+
+/** Starts the loading plan of a route's `model()`, aborting the previous one. */
+export function plan(route: RouteLike, transition?: TransitionLike): Plan {
+  plans.get(route)?.controller.abort();
+  const p = new Plan(route);
+  plans.set(route, p);
+  // A transition that's abandoned (another one started) aborts its plan.
+  transition?.promise?.then(
+    () => {},
+    () => {
+      if (plans.get(route) === p) p.controller.abort();
+    },
+  );
+  return p;
+}
+
+/** Leaving the route aborts whatever its plan still has in flight. */
+export function abortPlan(route: object): void {
+  plans.get(route)?.controller.abort();
+  plans.delete(route);
+}
+
+function abortError(name: string): Error {
+  const e = new Error(`\`${name}\` was cancelled`);
+  e.name = 'AbortError';
+  return e;
+}
+
+function isAbort(e: unknown): boolean {
+  return !!e && typeof e === 'object' && (e as { name?: string }).name === 'AbortError';
+}
+
+// ---------------------------------------------------------------------------
+// URL validation
+
+type Spec = 'string' | 'number' | 'boolean' | 'any' | { oneOf: unknown[] } | { array: Spec };
+
+interface InputSpec {
+  type: Spec;
+  optional: boolean;
+  default?: () => unknown;
+}
+
+class InvalidParam extends Error {
+  status = 404;
+}
+
+function coerce(raw: unknown, type: Spec): { ok: true; value: unknown } | { ok: false } {
+  if (typeof type === 'object' && 'array' in type) {
+    const items = Array.isArray(raw) ? raw : raw == null || raw === '' ? [] : [raw];
+    const out: unknown[] = [];
+    for (const item of items) {
+      const c = coerce(item, type.array);
+      if (!c.ok) return c;
+      out.push(c.value);
+    }
+    return { ok: true, value: out };
+  }
+  if (type === 'any') return { ok: true, value: raw };
+  if (type === 'string') return typeof raw === 'string' || typeof raw === 'number' ? { ok: true, value: String(raw) } : { ok: false };
+  if (type === 'number') {
+    const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+    return Number.isFinite(n) ? { ok: true, value: n } : { ok: false };
+  }
+  if (type === 'boolean') {
+    if (raw === true || raw === 'true') return { ok: true, value: true };
+    if (raw === false || raw === 'false') return { ok: true, value: false };
+    return { ok: false };
+  }
+  return type.oneOf.includes(raw) ? { ok: true, value: raw } : { ok: false };
+}
+
+/** Validates params from the URL: an invalid one is a 404. */
+export function urlParams(raw: Record<string, unknown>, spec: Record<string, InputSpec>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, s] of Object.entries(spec)) {
+    const v = raw[name];
+    if (v == null) {
+      if (s.optional) continue;
+      throw new InvalidParam(`Missing \`${name}\` in the URL`);
+    }
+    const c = coerce(v, s.type);
+    if (!c.ok) throw new InvalidParam(`\`${String(v)}\` isn't a valid \`${name}\``);
+    out[name] = c.value;
+  }
+  return out;
+}
+
+/** Validates query parameters: an invalid one falls back to its default, with a warning in development. */
+export function urlQuery(raw: Record<string, unknown>, spec: Record<string, InputSpec>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, s] of Object.entries(spec)) {
+    const v = raw[name];
+    const fallback = s.default ? s.default() : undefined;
+    if (v == null || v === '') {
+      out[name] = fallback;
+      continue;
+    }
+    const c = coerce(v, s.type);
+    if (c.ok) out[name] = c.value;
+    else {
+      out[name] = fallback;
+      console.warn(`EmberScript: ?${name}=${String(v)} isn't valid; using its default`);
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Guards
+
+/**
+ * `redirect(route, ...models, { replace?, query? })` in `before`/`after`:
+ * ends this transition and starts another.
+ */
+export function redirect(route: RouteLike, _transition: unknown) {
+  return (...args: unknown[]): void => {
+    const last = args[args.length - 1];
+    const opts = last && typeof last === 'object' && ('replace' in last || 'query' in last) ? (args.pop() as { replace?: boolean; query?: Record<string, unknown> }) : {};
+    const target = opts.query ? [...args, { queryParams: opts.query }] : args;
+    if (opts.replace) route.router.replaceWith(...target);
+    else route.router.transitionTo(...target);
+  };
+}

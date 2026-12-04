@@ -201,7 +201,53 @@ export interface CellItem {
   nameSpan: Span;
 }
 
-export type TopItem = ImportItem | RawItem | FnItem | ConstItem | ComponentItem | CellItem;
+/** A line in a route's (or state's) `load` or `defer` block. */
+export interface LoadEntry {
+  name: string;
+  type: string | null;
+  /** `fresh` (always re-request) or `background` (show cached, refresh in place). */
+  cache: 'fresh' | 'background' | null;
+  /** `x = await call()`: a promise rather than a store request. */
+  isAwait: boolean;
+  expr: Src;
+  catchParam: string | null;
+  catchExpr: Src | null;
+  span: Span;
+  nameSpan: Span;
+}
+
+/** A typed URL input: a param (from the URL template) or a query parameter. */
+export interface UrlInput {
+  name: string;
+  type: string;
+  optional: boolean;
+  default: Src | null;
+  span: Span;
+}
+
+/** `route Name url '…' (params { … }, query { … }) { before / load / after / defer / members / templates }` */
+export interface RouteItem {
+  kind: 'route';
+  exported: boolean;
+  isDefault: boolean;
+  name: string;
+  nameSpan: Span;
+  url: string;
+  urlSpan: Span;
+  params: UrlInput[];
+  query: UrlInput[];
+  before: Src | null;
+  after: Src | null;
+  load: LoadEntry[];
+  defer: LoadEntry[];
+  members: Member[];
+  view: MarkupNode[];
+  loadingView: MarkupNode[] | null;
+  errorView: { param: string; nodes: MarkupNode[] } | null;
+  span: Span;
+}
+
+export type TopItem = ImportItem | RawItem | FnItem | ConstItem | ComponentItem | CellItem | RouteItem;
 
 export interface Module {
   items: TopItem[];

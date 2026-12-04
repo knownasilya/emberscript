@@ -1,5 +1,5 @@
 import { parse as babelParse } from '@babel/parser';
-import type { IfBranch, Span,
+import type { IfBranch, Span, LoadEntry, RouteItem, UrlInput,
   ActionMember,
   ArgDecl,
   Attr,
@@ -25,6 +25,7 @@ import type { IfBranch, Span,
 import {
   ParseError,
   findAtDepth0,
+  skipString,
   readIdent,
   readStatementEnd,
   skipBalanced,
@@ -33,7 +34,7 @@ import {
   wordAt,
 } from './scan.js';
 
-const TOP_WORDS = ['import', 'export', 'component', 'resource', 'source', 'fn', 'const', 'type', 'interface'];
+const TOP_WORDS = ['import', 'export', 'component', 'resource', 'route', 'source', 'fn', 'const', 'type', 'interface'];
 const VOID_ELEMENTS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr',
 ]);
@@ -113,8 +114,12 @@ class Parser {
           const item = this.component(start, j, true, isDefault);
           items.push(item);
           i = item.span.end;
+        } else if (wordAt(src, j, 'route')) {
+          const item = this.route(start, j, true, isDefault);
+          items.push(item);
+          i = item.span.end;
         } else if (isDefault) {
-          this.fail('UNSUPPORTED_EXPORT', '`export default` must be followed by `component`', j);
+          this.fail('UNSUPPORTED_EXPORT', '`export default` must be followed by `component` or `route`', j);
         } else if (wordAt(src, j, 'fn')) {
           const item = this.fn(start, j, true);
           items.push(item);
@@ -130,6 +135,10 @@ class Parser {
         } else {
           this.fail('UNSUPPORTED_EXPORT', 'expected `component`, `resource`, `source`, `fn`, `const`, `type` or `interface` after `export`', j);
         }
+      } else if (wordAt(src, i, 'route')) {
+        const item = this.route(start, i, false, false);
+        items.push(item);
+        i = item.span.end;
       } else if (wordAt(src, i, 'source')) {
         const item = this.cell(start, i, false);
         items.push(item);
@@ -380,6 +389,16 @@ class Parser {
         continue;
       }
       if (sawView) this.fail('MEMBER_AFTER_VIEW', 'the `<template>` comes last in a component body', i);
+      const m = this.member(i);
+      members.push(m);
+      i = m.span.end;
+    }
+  }
+
+  /** One member of a component (or route) body at `i`. */
+  private member(i: number): Member {
+    const src = this.src;
+    {
       let m: Member;
       if (wordAt(src, i, 'source')) m = this.source(i);
       else if (wordAt(src, i, 'action')) m = this.action(i);
@@ -392,9 +411,207 @@ class Parser {
       else if (wordAt(src, i, 'machine') && /^machine\s+[A-Za-z_$]/.test(src.slice(i, i + 40))) m = this.machine(i);
       else if (readIdent(src, i)) m = this.equation(i);
       else this.fail('UNEXPECTED', 'expected `source`, `action`, `effect`, an equation (`name = …`) or the `<template>`', i);
+      return m;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Routes
+
+  private route(start: number, at: number, exported: boolean, isDefault: boolean): RouteItem {
+    const src = this.src;
+    let i = skipTrivia(src, this.expectWord(at, 'route'));
+    const nameStart = i;
+    const { name, end: nameEnd } = this.ident(i, 'a route name');
+    if (!/^[A-Z]/.test(name)) this.fail('COMPONENT_NAME', `route names start with a capital letter: \`${name}\``, nameStart, nameEnd);
+    i = skipTrivia(src, nameEnd);
+    if (!wordAt(src, i, 'url')) this.fail('ROUTE_URL', `expected \`url '…'\` after the route name: \`route ${name} url '/posts/:post_id'\``, i);
+    i = skipTrivia(src, i + 3);
+    if (src[i] !== "'" && src[i] !== '"') this.fail('ROUTE_URL', 'the URL is a quoted string: `url \'/posts/:post_id\'`', i);
+    const urlEnd = skipString(src, i);
+    const url = src.slice(i + 1, urlEnd - 1);
+    const urlSpan = { start: i, end: urlEnd };
+    i = skipTrivia(src, urlEnd);
+    // Optional `(params { … }, query { … })`.
+    let params: UrlInput[] = [];
+    let query: UrlInput[] = [];
+    if (src[i] === '(') {
+      const pEnd = skipBalanced(src, i);
+      let k = skipTrivia(src, i + 1);
+      while (k < pEnd - 1) {
+        const which = wordAt(src, k, 'params') ? 'params' : wordAt(src, k, 'query') ? 'query' : null;
+        if (!which) this.fail('ROUTE_HEADER', 'the route header takes `params { … }` and `query { … }`', k);
+        const open = skipTrivia(src, k + which.length);
+        if (src[open] !== '{') this.fail('ROUTE_HEADER', `expected \`{\` after \`${which}\``, open);
+        const close = skipBalanced(src, open);
+        const inputs = this.urlInputs(open + 1, close - 1);
+        if (which === 'params') params = inputs;
+        else query = inputs;
+        k = skipTrivia(src, close);
+        if (src[k] === ',') k = skipTrivia(src, k + 1);
+      }
+      i = skipTrivia(src, pEnd);
+    }
+    i = this.expect(i, '{', 'to open the route body');
+    const members: Member[] = [];
+    const load: LoadEntry[] = [];
+    const defer: LoadEntry[] = [];
+    let before: Src | null = null;
+    let after: Src | null = null;
+    let view: MarkupNode[] | null = null;
+    let loadingView: MarkupNode[] | null = null;
+    let errorView: { param: string; nodes: MarkupNode[] } | null = null;
+    // Blocks come in a fixed order: before, load, after, defer, members, templates.
+    const ORDER = ['before', 'load', 'after', 'defer', 'member', 'template'];
+    let stage = 0;
+    const at_ = (what: string, pos: number) => {
+      const n = ORDER.indexOf(what);
+      if (n < stage) this.fail('ROUTE_ORDER', `\`${what}\` comes before ${ORDER.slice(n + 1, stage + 1).filter((w) => w !== 'member').map((w) => (w === 'template' ? 'the templates' : `\`${w}\``)).join(', ') || 'what precedes it'}: a route's parts are in the order before, load, after, defer, members, templates`, pos, pos + what.length);
+      stage = n;
+    };
+    for (;;) {
+      i = skipTrivia(src, i);
+      if (i >= src.length) this.fail('EXPECTED', 'expected `}` to close the route body', i);
+      if (src[i] === '}') break;
+      if (src[i] === ';') {
+        i++;
+        continue;
+      }
+      if (src[i] === '<') {
+        const head = /^<template(?:\s+(loading)|\s+(error)(?:\s+as\s*\|\s*([A-Za-z_$][\w$]*)\s*\|)?)?\s*>/.exec(src.slice(i, i + 80));
+        if (!head) this.fail('VIEW_SYNTAX', 'a route has `<template>`, and optionally `<template loading>` and `<template error as |e|>`', i, i + 1);
+        at_('template', i);
+        const open = i + head[0].length;
+        const r = this.nodes(open, 'template');
+        if (head[1]) loadingView = r.nodes;
+        else if (head[2]) errorView = { param: head[3] ?? 'error', nodes: r.nodes };
+        else {
+          if (view) this.fail('MULTIPLE_VIEWS', 'a route has one main `<template>`', i);
+          view = r.nodes;
+        }
+        i = skipTrivia(src, r.end + 2 + 'template'.length);
+        i = this.expect(i, '>', 'to close `</template`');
+        continue;
+      }
+      const word = ['before', 'load', 'after', 'defer'].find((w) => wordAt(src, i, w) && src[skipTrivia(src, i + w.length)] === '{');
+      if (word) {
+        at_(word, i);
+        const open = skipTrivia(src, i + word.length);
+        const close = skipBalanced(src, open);
+        if (word === 'before') before = { text: src.slice(open, close), start: open };
+        else if (word === 'after') after = { text: src.slice(open, close), start: open };
+        else (word === 'load' ? load : defer).push(...this.loadEntries(open + 1, close - 1));
+        i = close;
+        continue;
+      }
+      at_('member', i);
+      const m = this.member(i);
       members.push(m);
       i = m.span.end;
     }
+    if (!view) this.fail('VIEW_SYNTAX', 'a route needs a `<template>`', start, nameEnd);
+    return {
+      kind: 'route',
+      exported,
+      isDefault,
+      name,
+      nameSpan: { start: nameStart, end: nameEnd },
+      url,
+      urlSpan,
+      params,
+      query,
+      before,
+      after,
+      load,
+      defer,
+      members,
+      view,
+      loadingView,
+      errorView,
+      span: { start, end: i + 1 },
+    };
+  }
+
+  /** `name: Type = default, …` inside `params { … }` or `query { … }`. */
+  private urlInputs(from: number, to: number): UrlInput[] {
+    const src = this.src;
+    const out: UrlInput[] = [];
+    let k = from;
+    while (k < to) {
+      k = skipTrivia(src, k);
+      if (k >= to) break;
+      let end = findAtDepth0(src, k, (j) => (src[j] === ',' || src[j] === '\n') && angleDepth(src, k, j) === 0, to);
+      if (end === -1) end = to;
+      const part = trimSrc(src, k, end);
+      if (part.text) {
+        const m = /^([A-Za-z_$][\w$]*)\s*(\?)?\s*:\s*([^=]+?)\s*(?:=\s*([\s\S]+))?$/.exec(part.text);
+        if (!m) this.fail('ROUTE_HEADER', 'write `name: Type` or `name: Type = default`, e.g. `page: number = 1`', part.start, part.start + part.text.length);
+        const def = m[4] ? { text: m[4].trim(), start: part.start + part.text.indexOf(m[4]) } : null;
+        out.push({ name: m[1], type: m[3].trim(), optional: !!m[2] || !!def, default: def, span: { start: part.start, end: part.start + part.text.length } });
+      }
+      k = end + 1;
+    }
+    return out;
+  }
+
+  /** The lines of a `load { … }` or `defer { … }` block. */
+  private loadEntries(from: number, to: number): LoadEntry[] {
+    const src = this.src;
+    const out: LoadEntry[] = [];
+    let i = from;
+    for (;;) {
+      i = skipTrivia(src, i);
+      if (i >= to) break;
+      const nameStart = i;
+      const { name, end: nameEnd } = this.ident(i, 'a name (`user = findRecord(…)`)');
+      i = skipTrivia(src, nameEnd);
+      let type: string | null = null;
+      if (src[i] === ':') {
+        const eq = findAtDepth0(src, i + 1, (k) => isPlainEquals(src, k), to);
+        if (eq === -1) this.fail('LOAD_SYNTAX', 'expected `=` after the type', i);
+        type = src.slice(i + 1, eq).trim();
+        i = eq;
+      }
+      if (!isPlainEquals(src, i)) this.fail('LOAD_SYNTAX', `expected \`=\`: write \`${name} = findRecord(…)\``, i);
+      i = skipTrivia(src, i + 1);
+      let cache: LoadEntry['cache'] = null;
+      for (const w of ['fresh', 'background'] as const) {
+        if (wordAt(src, i, w)) {
+          cache = w;
+          i = skipTrivia(src, i + w.length);
+          if (wordAt(src, i, w === 'fresh' ? 'background' : 'fresh')) this.fail('CACHE_WORDS', '`fresh` and `background` don\'t go together: `fresh` always re-requests, `background` shows the cached value first', i);
+        }
+      }
+      let isAwait = false;
+      if (wordAt(src, i, 'await')) {
+        isAwait = true;
+        i = skipTrivia(src, i + 5);
+      }
+      let end = readStatementEnd(src, i, (j) => j >= to || this.isMemberStart(j));
+      if (end > to) end = to;
+      const whole = trimSrc(src, i, end);
+      if (!whole.text) this.fail('LOAD_SYNTAX', 'expected a request (`findRecord(…)`, `query(…)`) or `await call(…)`', i);
+      const exprEnd = whole.start + whole.text.length;
+      const c = findAtDepth0(src, whole.start, (k) => wordAt(src, k, 'catch'), exprEnd);
+      let catchParam: string | null = null;
+      let catchExpr: Src | null = null;
+      let exprStop = exprEnd;
+      if (c !== -1) {
+        exprStop = c;
+        let k = skipTrivia(src, c + 5);
+        if (src[k] === '(') {
+          const pEnd = skipBalanced(src, k);
+          catchParam = src.slice(k + 1, pEnd - 1).trim() || null;
+          k = skipTrivia(src, pEnd);
+        }
+        if (!(src[k] === '=' && src[k + 1] === '>')) this.fail('CATCH_SYNTAX', 'expected `=>`: write `… catch => fallback`', k);
+        catchExpr = trimSrc(src, k + 2, exprEnd);
+      }
+      const expr = trimSrc(src, whole.start, exprStop);
+      out.push({ name, type, cache, isAwait, expr, catchParam, catchExpr, span: { start: nameStart, end }, nameSpan: { start: nameStart, end: nameEnd } });
+      i = end;
+    }
+    return out;
   }
 
   private source(start: number): SourceMember {

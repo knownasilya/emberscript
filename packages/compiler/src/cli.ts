@@ -2,6 +2,7 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { compile } from './compile.js';
+import { rebaserFor, routeFilePaths, writeRouteFiles } from './route-files.js';
 import { formatDiagnostic } from './format.js';
 import { CODES, explain } from './codes.js';
 import { DEFAULT_TYPES_DIR, writeTypes } from './types.js';
@@ -165,7 +166,10 @@ async function main(argv: string[]): Promise<number> {
   for (const { file, base } of files) {
     const source = readFileSync(file, 'utf8');
     const name = relative(process.cwd(), file);
-    const result = compile(source, { filename: name, target, strict });
+    const ext0 = target === 'gts' ? '.gts' : '.js';
+    const dest0 = (out ? join(resolve(out), relative(base, file)) : file).replace(/\.gx$/, ext0);
+    const paths = command === 'compile' && target === 'gts' ? routeFilePaths(resolve(dest0)) : null;
+    const result = compile(source, { filename: name, target, strict, ...(paths ? { rebaseImport: rebaserFor(resolve(file), paths.route) } : {}) });
     for (const d of result.diagnostics) {
       if (json) {
         const auto = fixFor(source, d);
@@ -184,6 +188,17 @@ async function main(argv: string[]): Promise<number> {
       let text = `// Compiled from ${rel} by EmberScript. Do not edit.\n${result.code}`;
       if (sourceMap && result.map) text += inlineSourceMapComment({ ...result.map, sources: [rel], mappings: ';' + result.map.mappings }) + '\n';
       writeFileSync(destFile, text);
+      if (target === 'gts' && result.files && !paths) {
+        process.stderr.write(`${name}: a route's class and substates go in app/routes and app/templates; compile it into a \`templates\` folder (--out app/templates)\n`);
+        warnings++;
+      } else if (target === 'gts') {
+        try {
+          for (const p of writeRouteFiles(resolve(file), resolve(destFile), result.files)) process.stderr.write(`wrote ${relative(process.cwd(), p)}\n`);
+        } catch (e) {
+          process.stderr.write(`${(e as Error).message}\n`);
+          errors++;
+        }
+      }
     }
   }
   const summary = `${files.length} file${files.length === 1 ? '' : 's'}: ${errors} error${errors === 1 ? '' : 's'}, ${warnings} warning${warnings === 1 ? '' : 's'}`;

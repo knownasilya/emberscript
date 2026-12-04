@@ -18,6 +18,10 @@
     "./warp-drive": {
       "types": "./dist/warp-drive.d.ts",
       "import": "./dist/warp-drive.js"
+    },
+    "./routes": {
+      "types": "./dist/routes.d.ts",
+      "import": "./dist/routes.js"
     }
   },
   "files": [

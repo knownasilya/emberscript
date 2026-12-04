@@ -26,6 +26,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { compile } from './compile.js';
 import { formatDiagnostic } from './format.js';
+import { rebaserFor, routeFilePaths, writeRouteFiles } from './route-files.js';
 import { DEFAULT_TYPES_DIR, TSCONFIG_HINT, tsconfigMissesTypes, writeTypes, writeTypesFor } from './types.js';
 
 export interface MirrorOption {
@@ -77,10 +78,12 @@ export function emberscript(options: EmberScriptOptions = {}) {
     const dest = join(to, relative(from, file)).replace(GX, SUFFIX);
     if (!existsSync(file)) {
       rmSync(dest, { force: true });
+      writeRouteFiles(file, dest, undefined);
       return null;
     }
     const source = readFileSync(file, 'utf8');
-    const result = compile(source, { target: 'gts', filename: file });
+    const paths = routeFilePaths(dest);
+    const result = compile(source, { target: 'gts', filename: file, ...(paths ? { rebaseImport: rebaserFor(file, paths.route) } : {}) });
     const name = relative(root, file);
     const problems = result.diagnostics.map((d) => formatDiagnostic(d, source, name)).join('\n\n') || null;
     if (!result.ok) return problems;
@@ -88,6 +91,11 @@ export function emberscript(options: EmberScriptOptions = {}) {
     if (!existsSync(dest) || readFileSync(dest, 'utf8') !== code) {
       mkdirSync(dirname(dest), { recursive: true });
       writeFileSync(dest, code);
+    }
+    try {
+      writeRouteFiles(file, dest, result.files);
+    } catch (e) {
+      return [problems, (e as Error).message].filter(Boolean).join('\n\n');
     }
     return problems;
   };

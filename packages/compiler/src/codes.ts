@@ -145,6 +145,48 @@ export const CODES: Record<string, CodeInfo> = {
     title: 'Raw class members (strict mode)',
     why: '`class { … }` is passed through as written; the checker does not look inside. Prefer sources, equations and actions where they fit.',
   },
+  LOAD_ORDER: {
+    title: 'A load entry reads only the entries above it',
+    why: 'Entries are written in the order they can start. Reading one below would hide a dependency, so the plan could not tell what waits for what.',
+    bad: 'load {\n  team = findRecord(\'team\', user.teamId)\n  user: User = findRecord(\'user\', params.user_id)\n}',
+    good: 'load {\n  user: User = findRecord(\'user\', params.user_id)\n  team = findRecord(\'team\', user.teamId)   // waits for user\n}',
+  },
+  LOAD_READS_DEFER: {
+    title: '`load` can\'t wait for `defer`',
+    why: '`load` holds the page until it arrives; `defer` fills in after the page shows. A load entry reading a deferred one would make the page wait for it anyway.',
+    bad: 'load { summary = findRecord(\'summary\', stats.id) }\ndefer { stats = findRecord(\'stats\', params.id) }',
+    good: 'load {\n  stats = findRecord(\'stats\', params.id)\n  summary = findRecord(\'summary\', stats.id)\n}',
+  },
+  LOAD_REQUEST_IMPLIED: {
+    title: 'In `load` and `defer`, the request is implied',
+    why: 'Every entry without `await` is sent to the store with the abort signal and cache options added. Writing `request(…)` would hide that.',
+    bad: "load { user = request(findRecord('user', params.id)) }",
+    good: "load { user = findRecord('user', params.id) }",
+  },
+  AWAIT_WITHOUT_SIGNAL: {
+    title: 'Pass `signal` to awaited calls',
+    why: 'Leaving the route (or changing its params) aborts its loading. Requests get the signal automatically; for any other async call only the function itself can stop its work, so it needs the signal.',
+    bad: 'defer { stats = await fetch(`/stats/${params.id}`) }',
+    good: 'defer { stats = await fetch(`/stats/${params.id}`, { signal }) }',
+  },
+  PARAM_MISMATCH: {
+    title: 'Params come from the URL',
+    why: '`params { … }` narrows the types of `:segments` in the URL; a name that isn\'t a segment would never be set.',
+    bad: "route Show url '/users/:id' (params { user_id: string })",
+    good: "route Show url '/users/:user_id' (params { user_id: string })",
+  },
+  GUARD_WRITE: {
+    title: 'Guards decide where to go',
+    why: '`before` and `after` run on every transition into the route, including ones that are then abandoned. A write there would leave state behind for a page that never showed.',
+    bad: 'before { visits := visits + 1 }',
+    good: "before { if (!session.isAuthenticated) redirect('login') }",
+  },
+  LOCAL_SHADOWS_ELEMENT: {
+    title: 'A block param hides an HTML element',
+    why: 'Inside `as |p|`, Glimmer reads `<p>` as an invocation of `p`, not a paragraph.',
+    bad: '{#each posts as |p|}<p>{p.title}</p>{/each}',
+    good: '{#each posts as |post|}<p>{post.title}</p>{/each}',
+  },
 };
 
 export function explain(code: string): string | null {

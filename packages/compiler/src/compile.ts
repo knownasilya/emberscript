@@ -1,4 +1,5 @@
 import type {
+  TopItem,
   Span,
   ActionMember,
   AwaitMember,
@@ -19,6 +20,7 @@ import { parse as babelParse } from '@babel/parser';
 import { ParseError, lineStarts, positionOf } from './scan.js';
 import { stripTypes } from './strip.js';
 import { toSourceMap, type SourceMap } from './sourcemap.js';
+import { modelInterface, resolveParams, routeClass, routePage } from './route.js';
 import { hashClass, scopeCss } from './css.js';
 
 export type Target = 'gts' | 'runtime';
@@ -38,6 +40,12 @@ export interface CompileOptions {
    * .gx syntax.
    */
   strict?: boolean;
+  /**
+   * For `route` files: rewrites a relative import specifier of the module
+   * so it works from the route class's folder (`app/routes/…` instead of
+   * `app/templates/…`).
+   */
+  rebaseImport?: (specifier: string) => string;
 }
 
 export interface CompileResult {
@@ -46,6 +54,12 @@ export interface CompileResult {
   diagnostics: Diagnostic[];
   /** A line-level source map from the output back to the `.gx` source (null if it couldn't be made). */
   map: SourceMap | null;
+  /**
+   * Other files a `route` produces, keyed by role: `route` (the route class,
+   * `.ts`), `controller` (`.ts`, when it has query parameters), `loading`
+   * and `error` (`.gts` substate templates).
+   */
+  files?: Partial<Record<'route' | 'controller' | 'loading' | 'error', string>>;
 }
 
 const RESERVED = new Set([
@@ -66,6 +80,7 @@ interface RawDiag {
 }
 
 export function compile(source: string, options: CompileOptions = {}): CompileResult {
+  let files: CompileResult['files'];
   const target = options.target ?? 'gts';
   const diags: RawDiag[] = [];
   let map: SourceMap | null = null;
@@ -75,7 +90,7 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
       .sort((a, b) => a.start - b.start)
       .filter((d, i, all) => i === 0 || !(all[i - 1].start === d.start && all[i - 1].code === d.code))
       .map((d): Diagnostic => ({ ...d, ...positionOf(starts, d.start) }));
-    return { ok: !diagnostics.some((d) => d.severity === 'error'), code, diagnostics, map };
+    return { ok: !diagnostics.some((d) => d.severity === 'error'), code, diagnostics, map, ...(files ? { files } : {}) };
   };
 
   let mod: Module;
@@ -89,10 +104,19 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
     throw e;
   }
 
-  const gen = new ModuleGen(mod, target, source, options.strict ?? false, (code, message, start, end, severity = 'error') =>
-    diags.push({ code, message, start, end, severity }),
-  );
+  const reportTo = (code: string, message: string, start: number, end: number, severity: Severity = 'error') => diags.push({ code, message, start, end, severity });
+  const gen = new ModuleGen(mod, target, source, options.strict ?? false, reportTo);
+  gen.rebase = options.rebaseImport ?? ((s) => s);
   let code = gen.run();
+  if (gen.routeFiles) {
+    files = { ...gen.routeFiles };
+    // Substate templates: the module's imports and types, plus the view.
+    for (const [role, comp] of gen.substates) {
+      const shared = mod.items.filter((i) => i.kind === 'import' || i.kind === 'raw' || i.kind === 'fn' || i.kind === 'const');
+      const sub = new ModuleGen({ items: [...shared, comp] } as Module, target, source, options.strict ?? false, reportTo);
+      files[role] = sub.run();
+    }
+  }
   const filename = options.filename ?? 'input.gx';
   map = toSourceMap(gen.lineMap, source, filename);
   if (target === 'runtime' && !diags.some((d) => d.severity === 'error')) {
@@ -123,6 +147,13 @@ class Names {
 
 class ModuleGen {
   moduleScope = new Map<string, Binding>();
+  /** Set by `route` items: the route class and controller. */
+  routeFiles: { route: string; controller?: string } | null = null;
+  /** `route` substate templates to compile as their own modules. */
+  substates: ['loading' | 'error', ComponentItem][] = [];
+  /** How the route class rewrites the module's relative imports. */
+  rebase: (specifier: string) => string = (s) => s;
+
   /** module → imported name → local name, for generated imports */
   genImports = new Map<string, Map<string, string>>();
   genTypeImports = new Map<string, Map<string, string>>();
@@ -139,7 +170,7 @@ class ModuleGen {
     const taken = new Set<string>();
     for (const item of mod.items) {
       if (item.kind === 'import') for (const n of item.names) taken.add(n.local);
-      if (item.kind === 'fn' || item.kind === 'const' || item.kind === 'component' || item.kind === 'cell') taken.add(item.name);
+      if (item.kind === 'fn' || item.kind === 'const' || item.kind === 'component' || item.kind === 'cell' || item.kind === 'route') taken.add(item.name);
     }
     this.names = new Names(taken);
   }
@@ -273,6 +304,40 @@ class ModuleGen {
           const t = item.type ? `: ${item.type}` : '';
           body.push(`${item.exported && this.target === 'gts' ? 'export ' : ''}const ${item.name}${t} = ${r.code};`);
           if (item.exported) exports.push(item.name);
+          break;
+        }
+        case 'route': {
+          const params = resolveParams(item, this.report);
+          const modelType = `${item.name}Model`;
+          if (this.target === 'gts') body.push(modelInterface(item, modelType, params));
+          const page = routePage(item, modelType);
+          const cg = new ComponentGen(this, page, resolveModule);
+          body.push(cg.run());
+          bodyMaps.push(cg.lineMap);
+          if (item.isDefault) exports.push(`default:${item.name}`);
+          else if (item.exported) exports.push(item.name);
+          const imports = mod.items
+            .filter((i): i is Extract<TopItem, { kind: 'import' }> => i.kind === 'import')
+            .map((i) => ({ text: i.text, locals: i.names.map((n) => n.local) }));
+          const types = mod.items
+            .filter((i): i is Extract<TopItem, { kind: 'raw' }> => i.kind === 'raw')
+            .map((i) => (typeof i.text === 'string' ? i.text : (i.text as { text: string }).text))
+            .filter((t) => /^(?:export\s+)?(?:type|interface)\s/.test(t));
+          const rc = routeClass(item, params, resolveModule, this.report, imports, this.rebase, types);
+          this.routeFiles = { route: rc.route, ...(rc.controller ? { controller: rc.controller } : {}) };
+          const sub = (name: string, view: typeof item.view, args: ComponentItem['args'], members: ComponentItem['members']): ComponentItem => ({
+            kind: 'component', name, exported: true, isDefault: true, args, isResource: false, typeParams: null, members, view, span: item.span, nameSpan: item.nameSpan,
+          });
+          if (item.loadingView) this.substates.push(['loading', sub(`${item.name}Loading`, item.loadingView, [], [])]);
+          if (item.errorView) {
+            const p = item.errorView.param;
+            this.substates.push([
+              'error',
+              sub(`${item.name}Error`, item.errorView.nodes, [{ name: 'model', optional: false, type: 'Error & { status?: number }', default: null, span: item.nameSpan }], [
+                { kind: 'equation', name: p, type: 'Error & { status?: number }', expr: { text: '@model', start: item.nameSpan.start }, span: item.nameSpan, nameSpan: item.nameSpan } as Member,
+              ]),
+            ]);
+          }
           break;
         }
         case 'component': {
@@ -478,10 +543,13 @@ class ComponentGen {
         this.report('DUPLICATE_NAME', `\`${name}\` is already defined in \`${c.name}\``, nameSpan.start, nameSpan.end);
         continue;
       }
-      if (this.m.moduleScope.has(name)) {
+      const urlInput = (member as { urlInput?: boolean }).urlInput;
+      if (this.m.moduleScope.has(name) && !urlInput) {
         this.report('SHADOWED_NAME', `\`${name}\` shadows a module-level name`, nameSpan.start, nameSpan.end, 'warning');
       }
-      this.bindings.set(name, { kind: member.kind, name });
+      // A route page's `query`: `query.x` reads the URL, `query(…)` still calls the import.
+      const called = urlInput ? this.resolveModule(name) : undefined;
+      this.bindings.set(name, { kind: member.kind, name, ...(called ? { called } : {}) });
     }
 
     // Walk every member once: rewrites code and records what each reads.
@@ -1187,6 +1255,10 @@ class ComponentGen {
     const rootName = node.tag.split('.')[0];
     const isComponent =
       /^[A-Z]/.test(node.tag) || node.tag.startsWith('@') || (node.tag.includes('.') && !node.tag.startsWith(':')) || this.resolve(rootName)?.kind === 'local';
+    if (/^[a-z][a-z0-9]*$/.test(node.tag) && ctx.locals.includes(node.tag)) {
+      // Glimmer treats `<p>` as an invocation of the block param `p`.
+      this.report('LOCAL_SHADOWS_ELEMENT', `the block param \`${node.tag}\` hides the \`<${node.tag}>\` element inside its block: rename the param (e.g. \`as |${node.tag}Item|\`)`, node.span.start, node.span.start + node.tag.length + 1);
+    }
     if (node.tag === 'style') {
       const css = node.children.map((c) => (c.kind === 'text' ? c.text : '')).join('');
       const global = node.attrs.some((a) => a.name === 'global');

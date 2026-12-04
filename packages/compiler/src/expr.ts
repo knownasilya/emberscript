@@ -24,12 +24,16 @@ export interface Binding {
   name: string;
   /** An argument with a default: read through a generated getter. */
   defaulted?: boolean;
+  /** A local emitted under another name (e.g. a route's URL `query`). */
+  as?: string;
+  /** What the name means when it's called: `query(…)` the builder, `query.x` the URL. */
+  called?: Binding;
 }
 
 /** Stands in for `@` in argument names while Babel parses the code. */
 const ARG = '\u00aa';
 
-export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate', 'debounced', 'signal', 'sleep', 'hasBlock', 'use', 'nonEmpty']);
+export const BUILTINS = new Set(['request', 'refresh', 'save', 'create', 'destroy', 'pending', 'failure', 'urlFor', 'isActive', 'navigate', 'debounced', 'signal', 'sleep', 'hasBlock', 'use', 'nonEmpty', '__deferred']);
 
 /** Router built-ins: reactive reads, and `navigate` (a transition, so I/O). */
 const ROUTER_BUILTINS = new Set(['urlFor', 'isActive', 'navigate']);
@@ -284,7 +288,7 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
         return b.defaulted ? `this.__arg_${name.slice(1)}` : `this.args.${name.slice(1)}`;
       case 'local':
         result.locals.add(name);
-        return null;
+        return b.as ?? null;
       case 'module':
       case 'module-io':
         result.moduleRefs.add(name);
@@ -453,7 +457,15 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
   const visitCall = (node: any, scope: Scope | null, fnDepth: number, allowIo: boolean) => {
     const callee = node.callee;
     if (callee.type === 'Identifier' && !lookupLocal(callee.name, scope)) {
-      const b = resolve(callee.name);
+      const b0 = resolve(callee.name);
+      if (b0?.called) {
+        // e.g. a route's `query(…)`: the imported builder, not the URL's query.
+        if (b0.called.kind === 'module' || b0.called.kind === 'module-io') result.moduleRefs.add(callee.name);
+        if (b0.called.kind === 'module-io') ioCheck(node, `\`${callee.name}(…)\``, fnDepth, allowIo);
+        for (const a of node.arguments) visit(a, scope, fnDepth);
+        return;
+      }
+      const b = b0;
       if (b?.kind === 'builtin') {
         const name = callee.name;
         if (name === 'use') {
@@ -473,6 +485,12 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
         }
         if (name === 'hasBlock') {
           report('HAS_BLOCK_IN_CODE', '`hasBlock(…)` only works directly in the template, e.g. `{#if hasBlock("icon")}`', node);
+          return;
+        }
+        if (name === '__deferred') {
+          // A route's deferred value: the promise itself.
+          edits.push({ start: rel(callee), end: callee.end - P, text: '' });
+          for (const a of node.arguments) visit(a, scope, fnDepth);
           return;
         }
         if (name === 'nonEmpty') {
