@@ -1,5 +1,4 @@
 // /docs: what's in the guides and reference.
-import { LinkTo } from '@ember/routing'
 import { SECTIONS } from 'playground/lib/docs'
 
 export default route DocsIndex {
@@ -19,10 +18,10 @@ export default route DocsIndex {
           <ul class="cards">
             {#each group.pages as |page|}
               <li>
-                <LinkTo @route="docs.page" @models={[page.section, page.slug]}>
+                <Link @route="docs.page" @params={section: page.section, slug: page.slug}>
                   <strong>{page.title}</strong>
                   <span>{page.summary}</span>
-                </LinkTo>
+                </Link>
               </li>
             {/each}
           </ul>

@@ -246,12 +246,57 @@ export default route GuardBrowseProfile url '/profile/:profile_id' {
 
 | Built-in | Does | Where |
 | --- | --- | --- |
-| `<LinkTo @route=… @model=…>` | Ember's link component; import it from `@ember/routing` | the template |
-| `urlFor(route, ...models)` | the URL for a route (reactive) | anywhere |
-| `isActive(route, ...models)` | whether a route is active (reactive, so it updates as you navigate) | anywhere |
-| `navigate(route, ...models)` | a route transition | actions and handlers (it's I/O) |
+| `<Link @route=… @params=… @query=…>` | a link to a route, prefetching it on hover and focus | the template |
+| `urlFor(route, params?, { query }?)` | the URL for a route (reactive) | anywhere |
+| `isActive(route, params?)` | whether a route is active (reactive); params may be left out | anywhere |
+| `navigate(route, params?, { query, replace }?)` | a route transition | actions and handlers (it's I/O) |
 
-They compile to the `router` service, and their names follow the router helpers in RFC 391. An action that reads loaded data waits for that data before it runs, so `navigate('posts.show', posts[0].id)` in a click handler works even if the click comes first.
+Params are passed **by name**, never in order:
+
+```gx
+<Link @route="guard.browse" @params={child_id: child.id}>Browse candidates</Link>
+<Link @route="guard.invites" @query={page: 2}>Next page</Link>
+
+action open(p: Profile) {
+  navigate('guard.browse.profile', { child_id: child.id, profile_id: p.id })
+}
+```
+
+A route without params takes the options right after its name:
+`navigate('guard.invites', { query: { page: 2 }, replace: true })`.
+`@params={child_id: child.id}` is an object: an argument written as
+`key: value, …` needs no extra braces.
+
+**What's checked.** Every `route` file's params and query params are in
+`app/router.generated.ts`, so:
+
+- a route name that doesn't exist is `ROUTE_NAME`, with a suggestion when
+  one is close (`guard.brwose` → `guard.browse`);
+- a positional, unknown or missing param, or an unknown query param, is
+  `ROUTE_ARGS`;
+- a param of the wrong type is a Glint error.
+
+Routes written by hand (`application`, an addon's) aren't in the table:
+they keep Ember's positional models, and names unlike any route file's
+aren't flagged.
+
+**Params from the current URL.** A link may leave out the params its
+route shares with the target. In `guard/browse/index.gx`, a link to a
+candidate needs only `profile_id`; `child_id` comes from the URL:
+
+```gx
+<Link @route="guard.browse.profile" @params={profile_id: candidate.id}>{candidate.name}</Link>
+```
+
+**Prefetching.** When the pointer rests on a `<Link>` or it gets focus, the
+target route's requests are sent, along with those of any ancestors that
+aren't on screen yet. Following the link then finds them in WarpDrive's
+cache. Prefetching runs the route's plan without its guards and skips
+`await` entries and `fresh` requests (a `fresh` request is sent again on
+arrival anyway). It never cancels the current page's loading. Turn it off
+for one link with `@prefetch={false}`.
+
+They compile to the `router` service, and their names follow the router helpers in RFC 391. An action that reads loaded data waits for that data before it runs, so `navigate('posts.show', { post_id: posts[0].id })` in a click handler works even if the click comes first.
 
 ## Route templates without a route file
 

@@ -1,8 +1,6 @@
 // Compiled from ../../routes/docs/page.gx by EmberScript. Do not edit.
 import Component from '@glimmer/component';
 
-import { LinkTo } from '@ember/routing';
-
 import { findPage, neighbors } from 'playground/lib/docs';
 
 import { REPO } from 'playground/lib/docs';

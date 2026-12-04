@@ -1,9 +1,9 @@
 // Compiled from ../../routes/docs/page.gx by EmberScript. Do not edit.
 import { cached } from '@glimmer/tracking';
 import { truthy } from '@emberscript/runtime';
-import Component from '@glimmer/component';
-
+import { gxLinkModels, gxPrefetch } from '@emberscript/runtime/routes';
 import { LinkTo } from '@ember/routing';
+import Component from '@glimmer/component';
 
 import { findPage, neighbors } from 'playground/lib/docs';
 
@@ -65,14 +65,14 @@ export default class DocsPage extends Component<DocsPageSignature> {
         <nav class="pager" aria-label="Guides">
           {{#let this.around.prev as |prevPage|}}
             {{#if (truthy prevPage)}}
-              <LinkTo @route="docs.page" @models={{prevPage.models}} class="prev">
+              <LinkTo @route="docs.page" @models={{gxLinkModels "docs.page" prevPage.params}} {{gxPrefetch "docs.page" prevPage.params (hash)}} class="prev">
                 <small>Previous</small>{{prevPage.title}}
               </LinkTo>
             {{/if}}
           {{/let}}
           {{#let this.around.next as |nextPage|}}
             {{#if (truthy nextPage)}}
-              <LinkTo @route="docs.page" @models={{nextPage.models}} class="next">
+              <LinkTo @route="docs.page" @models={{gxLinkModels "docs.page" nextPage.params}} {{gxPrefetch "docs.page" nextPage.params (hash)}} class="next">
                 <small>Next</small>{{nextPage.title}}
               </LinkTo>
             {{/if}}

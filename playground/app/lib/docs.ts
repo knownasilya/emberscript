@@ -160,11 +160,11 @@ export function findPage(section: string, slug: string): DocPage | undefined {
 
 export interface PageLink {
   title: string;
-  /** The `docs.page` route's models: section and slug. */
-  models: [string, string];
+  /** The `docs.page` route's params. */
+  params: { section: string; slug: string };
 }
 
-const link = (p: DocPage | undefined): PageLink | null => (p ? { title: p.title, models: [p.section, p.slug] } : null);
+const link = (p: DocPage | undefined): PageLink | null => (p ? { title: p.title, params: { section: p.section, slug: p.slug } } : null);
 
 /** The pages before and after, within its section. */
 export function neighbors(page: DocPage): { prev: PageLink | null; next: PageLink | null } {

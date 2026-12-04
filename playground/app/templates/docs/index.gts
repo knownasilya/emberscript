@@ -1,8 +1,8 @@
 // Compiled from ../../routes/docs/index.gx by EmberScript. Do not edit.
 import { cached } from '@glimmer/tracking';
-import Component from '@glimmer/component';
-
+import { gxLinkModels, gxPrefetch } from '@emberscript/runtime/routes';
 import { LinkTo } from '@ember/routing';
+import Component from '@glimmer/component';
 
 import { SECTIONS } from 'playground/lib/docs';
 
@@ -26,7 +26,7 @@ export default class DocsIndex extends Component<DocsIndexSignature> {
 
   __e1 = (group: (NonNullable<typeof SECTIONS> extends Iterable<infer U> ? U : any)) => !!(group.id === 'design');
 
-  __e2 = (page: (NonNullable<NonNullable<(NonNullable<typeof SECTIONS> extends Iterable<infer U> ? U : any)>['pages']> extends Iterable<infer U> ? U : any)) => [page.section, page.slug];
+  __e2 = (page: (NonNullable<NonNullable<(NonNullable<typeof SECTIONS> extends Iterable<infer U> ? U : any)>['pages']> extends Iterable<infer U> ? U : any)) => ({section: page.section, slug: page.slug});
 
   <template>
     <div class="overview">
@@ -44,7 +44,7 @@ export default class DocsIndex extends Component<DocsIndexSignature> {
           <ul class="cards">
             {{#each group.pages as |page|}}
               <li>
-                <LinkTo @route="docs.page" @models={{this.__e2 page}}>
+                <LinkTo @route="docs.page" @models={{gxLinkModels "docs.page" (this.__e2 page)}} {{gxPrefetch "docs.page" (this.__e2 page) (hash)}}>
                   <strong>{{page.title}}</strong>
                   <span>{{page.summary}}</span>
                 </LinkTo>

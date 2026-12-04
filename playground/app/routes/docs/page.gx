@@ -1,5 +1,4 @@
 // /docs/:section/:slug: one page of the guides, reference or design notes.
-import { LinkTo } from '@ember/routing'
 import pure { findPage, neighbors } from 'playground/lib/docs'
 import { REPO } from 'playground/lib/docs'
 import Markdown from 'playground/components/markdown'
@@ -26,16 +25,16 @@ export default route DocsPage url '/:section/:slug' {
         <nav class="pager" aria-label="Guides">
           {#let around.prev as |prevPage|}
             {#if prevPage}
-              <LinkTo @route="docs.page" @models={prevPage.models} class="prev">
+              <Link @route="docs.page" @params={prevPage.params} class="prev">
                 <small>Previous</small>{prevPage.title}
-              </LinkTo>
+              </Link>
             {/if}
           {/let}
           {#let around.next as |nextPage|}
             {#if nextPage}
-              <LinkTo @route="docs.page" @models={nextPage.models} class="next">
+              <Link @route="docs.page" @params={nextPage.params} class="next">
                 <small>Next</small>{nextPage.title}
-              </LinkTo>
+              </Link>
             {/if}
           {/let}
         </nav>
@@ -60,7 +59,7 @@ export default route DocsPage url '/:section/:slug' {
     <div class="missing">
       {#if e.status === 404}
         <h1>Page not found</h1>
-        <p>{e.message} It may have moved: the <LinkTo @route="docs.index">docs overview</LinkTo> lists every page.</p>
+        <p>{e.message} It may have moved: the <Link @route="docs.index">docs overview</Link> lists every page.</p>
       {else}
         <h1>Something went wrong</h1>
         <p>{e.message}</p>

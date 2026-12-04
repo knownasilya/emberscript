@@ -1,9 +1,9 @@
 // Compiled from ../routes/docs.gx by EmberScript. Do not edit.
 import { cached, tracked } from '@glimmer/tracking';
+import { gxPrefetch, gxLinkModels } from '@emberscript/runtime/routes';
+import { LinkTo } from '@ember/routing';
 import { on } from '@ember/modifier';
 import Component from '@glimmer/component';
-
-import { LinkTo } from '@ember/routing';
 
 import { REPO, SECTIONS } from 'playground/lib/docs';
 
@@ -43,16 +43,16 @@ export default class Docs extends Component<DocsSignature> {
 
   __e5 = (e: MouseEvent) => { if ((e.target as Element).closest('a')) this.menuOpen = false };
 
-  __e6 = (page: (NonNullable<NonNullable<(NonNullable<typeof SECTIONS> extends Iterable<infer U> ? U : any)>['pages']> extends Iterable<infer U> ? U : any)) => [page.section, page.slug];
+  __e6 = (page: (NonNullable<NonNullable<(NonNullable<typeof SECTIONS> extends Iterable<infer U> ? U : any)>['pages']> extends Iterable<infer U> ? U : any)) => ({section: page.section, slug: page.slug});
 
   <template>
     <div class="docs">
       <header class="top">
-        <LinkTo @route="index" class="brand">EmberScript</LinkTo>
+        <LinkTo @route="index" {{gxPrefetch "index" (hash) (hash)}} class="brand">EmberScript</LinkTo>
         <nav>
-          <LinkTo @route="docs">Docs</LinkTo>
-          <LinkTo @route="playground">Playground</LinkTo>
-          <LinkTo @route="compiled">Examples</LinkTo>
+          <LinkTo @route="docs" {{gxPrefetch "docs" (hash) (hash)}}>Docs</LinkTo>
+          <LinkTo @route="playground" {{gxPrefetch "playground" (hash) (hash)}}>Playground</LinkTo>
+          <LinkTo @route="compiled" {{gxPrefetch "compiled" (hash) (hash)}}>Examples</LinkTo>
           <a href={{REPO}}>GitHub</a>
         </nav>
       </header>
@@ -62,12 +62,12 @@ export default class Docs extends Component<DocsSignature> {
             {{this.__e4}}
           </button>
           <nav class="sidebar" aria-label="Docs" {{on "click" this.__e5}}>
-            <LinkTo @route="docs.index">Overview</LinkTo>
+            <LinkTo @route="docs.index" {{gxPrefetch "docs.index" (hash) (hash)}}>Overview</LinkTo>
             {{#each SECTIONS as |section|}}
               <h2>{{section.title}}</h2>
               <ul>
                 {{#each section.pages as |page|}}
-                  <li><LinkTo @route="docs.page" @models={{this.__e6 page}}>{{page.title}}</LinkTo></li>
+                  <li><LinkTo @route="docs.page" @models={{gxLinkModels "docs.page" (this.__e6 page)}} {{gxPrefetch "docs.page" (this.__e6 page) (hash)}}>{{page.title}}</LinkTo></li>
                 {{/each}}
               </ul>
             {{/each}}
@@ -80,7 +80,7 @@ export default class Docs extends Component<DocsSignature> {
       .docs { max-width: 1240px; margin: 0 auto; padding: 0 24px 48px; font-family: var(--sans); color: var(--fg); }
       .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 18px 0; border-bottom: 1px solid var(--border); }
       .top nav { display: flex; gap: 8px 20px; font-size: 14px; flex-wrap: wrap; }
-      /* <LinkTo> renders its own <a>, which scoped styles don't reach: :global. */
+      /* <Link> renders its own <a>, which scoped styles don't reach: :global. */
       .top :global(a) { color: var(--fg); text-decoration: none; }
       .top :global(a:hover) { color: var(--accent); }
       .top :global(a.brand) { font-weight: 700; letter-spacing: -0.01em; }

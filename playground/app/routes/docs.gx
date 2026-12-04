@@ -1,7 +1,6 @@
 // /docs: the guides and reference, rendered from the repository's markdown
 // (playground/app/lib/docs.ts). This layout is the sidebar; the pages are
 // docs/index.gx and docs/page.gx.
-import { LinkTo } from '@ember/routing'
 import { REPO, SECTIONS } from 'playground/lib/docs'
 
 export default route Docs {
@@ -10,11 +9,11 @@ export default route Docs {
   <template>
     <div class="docs">
       <header class="top">
-        <LinkTo @route="index" class="brand">EmberScript</LinkTo>
+        <Link @route="index" class="brand">EmberScript</Link>
         <nav>
-          <LinkTo @route="docs">Docs</LinkTo>
-          <LinkTo @route="playground">Playground</LinkTo>
-          <LinkTo @route="compiled">Examples</LinkTo>
+          <Link @route="docs">Docs</Link>
+          <Link @route="playground">Playground</Link>
+          <Link @route="compiled">Examples</Link>
           <a href={REPO}>GitHub</a>
         </nav>
       </header>
@@ -24,12 +23,12 @@ export default route Docs {
             {menuOpen ? 'Close contents' : 'Contents'}
           </button>
           <nav class="sidebar" aria-label="Docs" {on "click" (e: MouseEvent) => { if ((e.target as Element).closest('a')) menuOpen := false }}>
-            <LinkTo @route="docs.index">Overview</LinkTo>
+            <Link @route="docs.index">Overview</Link>
             {#each SECTIONS as |section|}
               <h2>{section.title}</h2>
               <ul>
                 {#each section.pages as |page|}
-                  <li><LinkTo @route="docs.page" @models={[page.section, page.slug]}>{page.title}</LinkTo></li>
+                  <li><Link @route="docs.page" @params={section: page.section, slug: page.slug}>{page.title}</Link></li>
                 {/each}
               </ul>
             {/each}
@@ -42,7 +41,7 @@ export default route Docs {
       .docs { max-width: 1240px; margin: 0 auto; padding: 0 24px 48px; font-family: var(--sans); color: var(--fg); }
       .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 18px 0; border-bottom: 1px solid var(--border); }
       .top nav { display: flex; gap: 8px 20px; font-size: 14px; flex-wrap: wrap; }
-      /* <LinkTo> renders its own <a>, which scoped styles don't reach: :global. */
+      /* <Link> renders its own <a>, which scoped styles don't reach: :global. */
       .top :global(a) { color: var(--fg); text-decoration: none; }
       .top :global(a:hover) { color: var(--accent); }
       .top :global(a.brand) { font-weight: 700; letter-spacing: -0.01em; }
