@@ -116,6 +116,7 @@ export default class Home extends Component<HomeSignature> {
       <header class="top">
         <span class="logo">EmberScript</span>
         <nav>
+          <LinkTo @route="docs">Docs</LinkTo>
           <LinkTo @route="playground">Playground</LinkTo>
           <LinkTo @route="compiled">Examples</LinkTo>
           <a href={{REPO}}>GitHub</a>
@@ -196,6 +197,7 @@ export default class Home extends Component<HomeSignature> {
       <footer>
         <span>EmberScript · MIT</span>
         <a href={{REPO}}>GitHub</a>
+        <LinkTo @route="docs">Docs</LinkTo>
         <LinkTo @route="playground">Playground</LinkTo>
         <LinkTo @route="demo">Routing demo</LinkTo>
       </footer>

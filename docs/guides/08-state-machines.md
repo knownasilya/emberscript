@@ -5,6 +5,13 @@ For behaviour with more than a couple of states, model it as an [XState v6](http
 ```gx
 import { createAsyncLogic, types } from 'xstate'
 
+const sendLogic = createAsyncLogic({
+  run: async ({ input }: { input: { comment: string } }) => {
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    return { id: Date.now() }
+  },
+})
+
 export default component Feedback() {
   machine feedback = {
     schemas: { events: { edit: types<{ comment: string }>(), submit: types<{}>() } },

@@ -8,28 +8,14 @@ import MockPanel from './mock-panel';
 import { EXAMPLES } from 'playground/lib/examples';
 import { runGx } from 'playground/lib/run-gx';
 import { mock } from 'playground/lib/mock-api';
+import { decode, encode } from 'playground/lib/share';
 
 type Tab = 'preview' | 'gts' | 'js' | 'problems';
 
 function readHash(): { example?: string; code?: string } {
   const params = new URLSearchParams(location.hash.slice(1));
   const code = params.get('code');
-  let decoded: string | undefined;
-  if (code) {
-    try {
-      decoded = new TextDecoder().decode(Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
-    } catch {
-      decoded = undefined;
-    }
-  }
-  return { example: params.get('example') ?? undefined, code: decoded };
-}
-
-function encode(source: string): string {
-  const bytes = new TextEncoder().encode(source);
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return { example: params.get('example') ?? undefined, code: code ? decode(code) : undefined };
 }
 
 const eq = (a: unknown, b: unknown) => a === b;
