@@ -26,8 +26,7 @@ for now and stays ordinary Ember.
 import { findRecord, query } from '@warp-drive/utilities/json-api'
 import type { User, Team, Post, Event } from '../../models'
 
-export default route UserShow(
-  params { user_id: string },
+export default route UserShow url '/users/:user_id' (
   query { tab: 'posts' | 'activity' = 'posts', page: number = 1 },
 ) {
   service session: SessionService
@@ -102,23 +101,31 @@ order, and each is optional except the main `<template>`:
 
 The order is enforced (`ROUTE_ORDER`), so every route reads the same way.
 
-## Header: URL inputs
+## The URL: path, params and query
 
 ```gx
-route PostShow(params { post_id: string }, query { tab: Tab = 'comments', page: number = 1 })
+route PostShow url '/posts/:post_id(/:slug)' (query { tab: Tab = 'comments', page: number = 1 })
 ```
 
-### `params { … }`
+### The URL template is the source of params
 
-- **The route's dynamic segments.** The names must match the segments in
-  the route map. A segment that's declared but missing from the map is an
-  error once the map is in scope; until then it's checked at runtime in
-  development.
-- **Types: `string`, a string-literal union, or `number`.** Values come
-  from the URL as strings. `number` is parsed, and a value that isn't a
-  number fails the transition with a 404-like error (`status: 404`).
-  A union is checked the same way.
-- **Read-only.** To change a segment you navigate: `navigate('posts.show', id)`.
+- **`url '…'` is the route's path**, relative to its parent route.
+  `:name` is a dynamic segment, and `(…)` marks an optional part.
+- **Params are read from the template, with their types.**
+  `'/posts/:post_id(/:slug)'` gives `params.post_id: string` and
+  `params.slug?: string`. There's nothing to declare twice.
+- **`params { … }` is only for narrowing or converting** a segment's type:
+
+  ```gx
+  route PostShow url '/posts/:post_id' (params { post_id: number })
+  ```
+
+  A declared param with no segment, or one the template marks optional
+  but the declaration doesn't, is an error (`PARAM_MISMATCH`).
+- **Read-only.** To change a segment you navigate (below).
+- **The route map can be generated** from route files' `url`s and their
+  folders (`users/show.gx` under `users.gx`). That's for the route map
+  design, but nothing here stands in its way.
 
 ### `query { … }`
 
@@ -135,6 +142,69 @@ route PostShow(params { post_id: string }, query { tab: Tab = 'comments', page: 
 - **Only requests that read a parameter re-run when it changes.** That
   replaces Ember's `refreshModel`. A request that reads `query.page`
   re-runs when `page` changes; one that doesn't read it isn't re-requested.
+
+### Validation: the URL is untrusted input
+
+Anyone can type `/posts/abc` or `?page=banana`, so params and query are
+**validated at runtime, not only typed**:
+
+- **The compiler generates a validator from the declared types**, with
+  defaults. The common cases need no schema library.
+- **An invalid param fails the route with a 404** (`status: 404`, shown by
+  `<template error>`). The URL names something that can't exist.
+- **An invalid query value falls back to its default**, with a development
+  warning. A mangled `?page=` shouldn't break the page.
+- **For checks the type syntax can't express**, a parameter can take any
+  [Standard Schema](https://standardschema.dev) validator (Zod, Valibot,
+  ArkType, …):
+
+  ```gx
+  route Search url '/search' (query { q: string = '', filters: schema(FilterSchema) = {} })
+  ```
+
+  The value is typed from the schema's output.
+
+### Typed navigation
+
+The compiler knows every route: its name, its params' types and its
+query's types. It generates a route registry (in `.gx-types`, for Glint),
+so everything that navigates is checked:
+
+```gx
+navigate('users.show', { user_id: '42' }, { query: { tab: 'activity' } })
+href = urlFor('posts.show', { post_id: 7 }, { query: { page: 2 } })
+<LinkTo @route="users.show" @model={user.id} @query={{ tab: 'posts' }}>…</LinkTo>
+```
+
+- **An unknown route name, a missing param, a param of the wrong type or
+  an unknown query parameter is a type error** (`ROUTE_NAME`,
+  `ROUTE_ARGS`), not a runtime "route not found".
+- **Params are passed by name** (`{ user_id }`), so a route with two
+  segments can't get them swapped.
+- **Renaming a route** updates every reference through the registry, with
+  your editor's rename.
+
+### Parent routes' data
+
+A child route reads its parents' loaded values by route name:
+
+```gx
+// app/routes-gx/users/show/posts.gx
+route UserPosts url '/posts' {
+  load {
+    posts: Post[] = query('post', { filter: { author: parent('users.show').user.id } })
+  }
+}
+```
+
+- **`parent(name)` is typed from the parent route's `load`.**
+- **It's free:** no request. The parent's values are already loaded.
+- **It's guaranteed:** a parent route is always entered before its
+  children, even from a deep link, so its `load` values exist. This is
+  the "always completed" rule of `docs/machines.md`.
+- **Only ancestors can be read** (`PARENT_NOT_ANCESTOR`). A parent's
+  `defer` values are readable too, with the same boundary rules as the
+  parent's own.
 
 ## `load` and `defer`
 
@@ -347,10 +417,20 @@ routes:
 | `REDIRECT_PLACE` | `redirect(…)` outside `before`/`after` |
 | `GUARD_WRITE` | A guard writes a source or query parameter |
 | `PARAM_TYPE`, `QUERY_TYPE` | A type the URL can't carry |
+| `PARAM_MISMATCH` | A declared param that isn't in the URL template, or disagrees with it about being optional |
+| `ROUTE_NAME`, `ROUTE_ARGS` | `navigate`, `urlFor` or `<LinkTo>` with an unknown route, missing or mistyped params, or unknown query parameters |
+| `PARENT_NOT_ANCESTOR` | `parent(name)` with a route that isn't an ancestor |
 | `QUERY_WRITE_PLACE` | `query.x := …` outside an action or handler |
 
 All the component checks (boundaries, writes, I/O in derivations) apply to
 routes unchanged.
+
+## Routes as machine states
+
+A route is a machine state with a URL (see "URLs as states" in
+`docs/machines.md`). `route Name url '…' { … }` is shorthand for a
+single such state, so routes and machines share the `load`/`defer`
+rules, the reachability checks and the loading plan.
 
 ## Live data
 
@@ -361,20 +441,14 @@ the route closes the connection.
 
 ## Open questions
 
-1. **Child routes reading parent data.** In Ember this is `modelFor`. A
-   proposal is `user = from('users.show').user` as a `load` entry: typed
-   from the parent route's `load`, free (no request), and only allowed for
-   ancestors. This needs the route map, so it waits for that design.
-2. **Query parameter writes from the template.** As designed,
+1. **Query parameter writes from the template.** As designed,
    `query.page := n` works in handlers anywhere in the route's template.
    The alternative is to allow it only through links and
    `navigate(…, { query })`, keeping every URL change visible as navigation.
-3. **Prefetching.** Sending a route's `load` requests when a link to it is
+2. **Prefetching.** Sending a route's `load` requests when a link to it is
    hovered or comes into view. WarpDrive's cache makes this cheap; it needs
    a link component that knows the target route's plan.
-4. **Number params.** Parsing `number` segments and failing with a 404 is
-   convenient. It also hides a real conversion, so it could be left out.
-5. **`<template loading>` versus a skeleton in `<template>`.** With
+3. **`<template loading>` versus a skeleton in `<template>`.** With
    `load` kept small, the main template's `{#await}` boundaries often make
    a route-level loading view unnecessary. It's included for parity with
    Ember's loading substates.

@@ -329,6 +329,8 @@ request actor and the kept-values bookkeeping.
 | `STATE_DEAD_END` (warning) | A non-final state with no transitions out |
 | `EVENT_ARGS` | `send(…)` with arguments that don't match the transition |
 | `TRANSITION_TARGET` | A transition to an unknown state, or with the wrong parameters |
+| `STATE_NOT_LINKABLE` | A URL state reads, plainly, a value that only exists if you came through an earlier state |
+| `URL_PARAM_LOST` (warning) | A state parameter that isn't in the state's URL, so it doesn't survive a refresh or a link |
 
 ## Live data
 
@@ -336,12 +338,99 @@ A state can own live values and `listen` handlers (`docs/live.md`): they
 connect on entry and close on exit. A live value read from an earlier
 state keeps its last value and no longer updates.
 
+## URLs as states
+
+A URL is a serialised state: the path says which state you're in, and its
+params and query are that state's parameters. The back button is a
+transition to the previous state, and a deep link enters a state directly.
+So a state can have a URL:
+
+```gx
+machine shop {
+  state products url '/products' {
+    load { list: Product[] = query('product', {}) }
+    on open(id: string) -> product(id)
+  }
+
+  state product url '/products/:id' {
+    load { item: Product = findRecord('product', params.id) }
+    on buy -> checkout
+  }
+
+  state checkout url '/checkout' {
+    load { cart: Cart = findRecord('cart', 'current') }
+    on pay(card: Card) -> paying(card)
+  }
+
+  state paying(card: Card) {                 // no URL: you can't link into the middle of a payment
+    load { receipt: Receipt = createRecord('payment', { card: card.id, cart: checkout.cart.id }) }
+    on done -> confirmed(receipt.id)
+  }
+
+  state confirmed url '/orders/:receiptId' {
+    load { receipt: Receipt = findRecord('payment', params.receiptId) }
+  }
+}
+```
+
+- **A URL state's params come from its template**, typed and validated as
+  in `docs/routes.md` (`/products/:id` gives `params.id: string`; invalid
+  params are a 404, invalid query values fall back to their defaults).
+- **Entering a URL state updates the address bar.** The browser's back
+  button returns to the previous URL state, re-running its `load` (usually
+  from cache).
+- **States without a URL** are steps you can only reach by acting.
+  Refreshing on one returns to the nearest URL state before it.
+- **Nested states with URLs are nested routes:** a child's URL is relative
+  to its parent's, and a child can read its parent's values plainly.
+- **A state that remembers its last child** (a tab that keeps its own
+  stack, as in mobile navigation) is an XState history state:
+  `state tabs history { … }`.
+
+### Linkable states
+
+A URL is a starting point: someone can arrive there by link without
+going through the states before it. So **a state can have a URL only if
+everything it reads can be rebuilt from that URL**:
+
+- Its own params and query: always fine.
+- Values of states that are always entered before it **even from a link**,
+  that is, its parent states: fine.
+- Values of earlier states it would only have by coming through them,
+  read plainly: an error (`STATE_NOT_LINKABLE`), naming the value and the
+  state it comes from:
+
+  > `/orders/:receiptId` can be opened directly, but `confirmed` reads
+  > `paying.card`, which only exists if you came through `paying`.
+
+  The fix is to load what the state needs from its URL (as `confirmed`
+  does, from `receiptId`), or to read the earlier value with `?.` and
+  handle `undefined`.
+
+This is the "always / might have completed" analysis above, with every URL
+state added as a possible entry point.
+
+### Typed navigation
+
+Machine URL states join the route registry of `docs/routes.md`, so
+`navigate('shop.product', { id })`, `urlFor(…)` and `<LinkTo>` are
+type-checked against them. `shop.send('open', id)` and following a link to
+`/products/42` end in the same state; the first is a transition, the
+second an entry.
+
+### What it compiles to
+
+Each URL state compiles to an Ember route: its URL pattern goes into the
+route map, its `load` into `model()` through the same plan as routes, and
+its template is rendered for that route. States without URLs live between
+routes, in the machine. URLs, links, transitions and Ember's tooling stay
+Ember's own. Replacing the router could come later, if the model holds up.
+
 ## How it relates to the rest
 
-- **Routes:** a route is a machine whose states are its URLs, with `load`,
-  `defer` and guards. If this design works out, `route` can be described
-  as a special case of `machine`, and both can share the reachability
-  checks and the loading plan.
+- **Routes:** a route is a state with a URL (above). `route Name url '…'`
+  is shorthand for a single URL state, so both share the reachability
+  checks, validation, typed navigation and the loading plan.
 - **Existing `machine m = { … }`:** stays as the XState-config escape
   hatch. A request actor for it (`invoke: request(…)`, aborted when its
   state is exited) is a separate, small runtime addition.
