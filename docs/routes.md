@@ -89,7 +89,7 @@ export default route UserShow url '/users/:user_id' (
 A route is declared with `route Name(…) { … }`. The parts come in this
 order, and each is optional except the main `<template>`:
 
-1. **Header:** `params { … }` and `query { … }`.
+1. **Header:** `url '…'`, then optionally `(params { … }, query { … })`.
 2. **`before { … }`:** a guard, run before anything loads.
 3. **`load { … }`:** data the page waits for.
 4. **`after { … }`:** a guard that can read `load` values.
