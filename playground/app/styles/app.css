@@ -126,6 +126,7 @@ code { font-family: var(--mono); font-size: 0.92em; }
 .mock-log .log-pending .op { color: var(--warn); }
 .mock-log .log-ok .op { color: var(--ok); }
 .mock-log .log-error .op { color: var(--error); }
+.mock-log .log-aborted .op { color: var(--muted, #77716a); text-decoration: line-through; }
 
 /* Styles for the examples' own markup. */
 .preview-surface { font-size: 15px; }

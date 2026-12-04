@@ -46,6 +46,8 @@ export interface CompileOptions {
    * `app/templates/…`).
    */
   rebaseImport?: (specifier: string) => string;
+  /** A route's name (`users.show`), from where its files go: types `parent(…)` and registers its model. */
+  routeName?: string;
 }
 
 export interface CompileResult {
@@ -107,6 +109,7 @@ export function compile(source: string, options: CompileOptions = {}): CompileRe
   const reportTo = (code: string, message: string, start: number, end: number, severity: Severity = 'error') => diags.push({ code, message, start, end, severity });
   const gen = new ModuleGen(mod, target, source, options.strict ?? false, reportTo);
   gen.rebase = options.rebaseImport ?? ((s) => s);
+  gen.routeName = options.routeName ?? null;
   let code = gen.run();
   if (gen.routeFiles) {
     files = { ...gen.routeFiles };
@@ -153,6 +156,7 @@ class ModuleGen {
   substates: ['loading' | 'error', ComponentItem][] = [];
   /** How the route class rewrites the module's relative imports. */
   rebase: (specifier: string) => string = (s) => s;
+  routeName: string | null = null;
 
   /** module → imported name → local name, for generated imports */
   genImports = new Map<string, Map<string, string>>();
@@ -323,7 +327,7 @@ class ModuleGen {
             .filter((i): i is Extract<TopItem, { kind: 'raw' }> => i.kind === 'raw')
             .map((i) => (typeof i.text === 'string' ? i.text : (i.text as { text: string }).text))
             .filter((t) => /^(?:export\s+)?(?:type|interface)\s/.test(t));
-          const rc = routeClass(item, params, resolveModule, this.report, imports, this.rebase, types);
+          const rc = routeClass(item, params, resolveModule, this.report, imports, this.rebase, types, this.routeName);
           this.routeFiles = { route: rc.route, ...(rc.controller ? { controller: rc.controller } : {}) };
           const sub = (name: string, view: typeof item.view, args: ComponentItem['args'], members: ComponentItem['members']): ComponentItem => ({
             kind: 'component', name, exported: true, isDefault: true, args, isResource: false, typeParams: null, members, view, span: item.span, nameSpan: item.nameSpan,

@@ -1,8 +1,12 @@
 # Routes in EmberScript (design)
 
-Status: proposal. Not implemented. Covers a single route: its URL inputs, the
-data it loads, and its views. The route map (`Router.map`) is out of scope
-for now and stays ordinary Ember.
+Status: partly implemented (branch `claude/emberscript-routes`); see
+[Implementation status](#implementation-status). Covers a single route: its
+URL inputs, the data it loads, and its views. The route map (`Router.map`)
+is out of scope for now and stays ordinary Ember.
+
+A worked example lives in `examples/guard/`: four nested routes ported from
+a real app's guardian dashboard, running in the playground at `/guard`.
 
 ## Goals
 
@@ -228,7 +232,24 @@ Each line is `name[: Type] = [cache word] value [catch …]`:
   through the store; `request(…)` is implied. The name's value is the
   response's `data`.
 - **`await expr` loads anything that returns a promise**, such as a service
-  call. It gets the same blocking, ordering and cancellation rules.
+  call. It gets the same blocking and ordering rules. Pass it `signal`
+  (`await api.get(id, { signal })`): only the function you call can stop
+  its own work, so an awaited call that can do I/O without `signal` is a
+  warning (`AWAIT_WITHOUT_SIGNAL`).
+- **Anything else is a value**, computed from `params`, `query`, parent
+  routes and the lines above, with no I/O (`LOAD_VALUE_IO`) and no cache
+  words (`LOAD_CACHE_ON_VALUE`):
+
+  ```gx
+  load {
+    child: Profile = parent('guard').children.find((c) => c.id === params.child_id)
+      ?? notFound('That profile is not under your care.')
+  }
+  ```
+
+  `notFound(message)` fails the route with a 404, shown by
+  `<template error as |e|>` (`e.status === 404`), the same as an invalid
+  param.
 - **Cache words go right after `=`:**
   - `fresh` always re-requests (`cacheOptions.reload`).
   - `background` shows the cached value at once and refreshes it in place
@@ -295,9 +316,16 @@ UserShow
 - **`refresh(name)` and `affects name`** in actions re-request one entry
   and what depends on it. `refresh()` with no argument re-runs the whole
   route, as Ember's `route.refresh()` does.
-- **Leaving cancels.** Every request is sent with the transition's abort
-  signal. Leaving the route, or starting another transition, aborts what's
-  in flight, so a late response can't land on the wrong page.
+- **Leaving cancels, by default.** Every request is sent with the route's
+  abort signal, and `signal` is in scope for awaited calls. It's aborted:
+  - when another transition starts before `load` has arrived (loading and
+    error substates don't count),
+  - when the route is left (`deactivate`),
+  - when `model()` runs again (a param or query change),
+  - when a `load` entry fails: the page won't show, so the rest stops.
+
+  Moving into a child route doesn't abort the parent's `defer` entries:
+  the parent is still on screen.
 
 ## Guards: `before` and `after`
 
@@ -364,45 +392,62 @@ after {
 
 ## What it compiles to
 
-`users/show.gx` produces two files.
+`gx compile` and the Vite plugin's `mirror` put a route's files where Ember
+looks for them. `examples/guard/guard/browse.gx`, mirrored to
+`app/templates`, writes:
 
-The route class, `app/routes/users/show.ts`:
+| File | What |
+| --- | --- |
+| `app/templates/guard/browse.gts` | The page: a component with `@model`, its `load` values as plain getters, `defer` values read through `{#await}` |
+| `app/routes/guard/browse.ts` | The route class: URL validation, `before`/`after`, the loading plan, abort on leave |
+| `app/controllers/guard/browse.ts` | Only with `query { … }`: the query params, typed, with defaults |
+| `app/templates/guard/browse-loading.gts`, `-error.gts` | From `<template loading>` and `<template error as \|e\|>` |
+
+Relative imports are rewritten for each file's folder. A file that wasn't
+written by EmberScript (no "Compiled from" header) is never overwritten.
+
+The route name comes from the template's path (`guard.browse`). It types
+`parent(…)`: each route class adds its `load` and `defer` types to a
+registry, so `parent('guard').children` is a `Profile[]` in any child.
+
+The route class, trimmed:
 
 ```ts
-export default class UserShowRoute extends Route {
+export default class GuardBrowseRoute extends Route {
   @service declare store: Store;
-  @service declare session: SessionService;
-  queryParams = { tab: { refreshModel: false }, page: { refreshModel: false } };
+  @service declare features: FeaturesService;
 
-  beforeModel(transition: Transition) {
-    if (!this.session.isAuthenticated) return this.router.transitionTo('login');
+  async beforeModel(transition: Transition) {
+    const raw = __rawInputs(this, transition);            // this route's params
+    const params = __urlParams(raw, { child_id: { type: 'string', optional: false } }) as { child_id: string };
+    const redirect = __redirect(this, transition);
+    if (!this.features.discoveryEnabled) redirect('guard', { replace: true });
   }
 
-  async model(params: Params, transition: Transition) {
-    const plan = startPlan(this, params, transition);   // signal, re-run bookkeeping
-    const user = plan.load('user', () => findRecord('user', params.user_id, { include: ['team'] }));
-    const settings = plan.load('settings', () => this.settingsService.forUser(params.user_id));
-    const team = plan.load('team', [user], (u) => findRecord('team', u.teamId));
-    const posts = plan.defer('posts', [user, 'query.page'], (u, page) => query('post', { … }));
-    // … every request is registered and sent before any await
-    return plan.settle();    // awaits the load entries; defer entries stay requests
+  async model(raw: Record<string, unknown>, transition: Transition) {
+    const params = __urlParams(raw, { … }) as { child_id: string };
+    const plan = __plan(this, transition);                // the abort signal, held per route
+    const parent = <N extends keyof RouteModels>(name: N): RouteModels[N] => this.modelFor(name) as RouteModels[N];
+    const child = plan.entry<Profile>('child', 'load', [], async (_ctx) =>
+      parent('guard').children.find((c) => c.id === params.child_id) ?? notFound('…'), { kind: 'value' });
+    const candidates = plan.entry<Profile[]>('candidates', 'load', [], async (_ctx) =>
+      query('profile', { kind: 'candidate' }), { kind: 'request' });
+    const suggestions = plan.entry<Suggestion[]>('suggestions', 'defer', [child], async (_ctx, child: Profile) =>
+      query('suggestion', { child: child.id }), { kind: 'request' });
+    return plan.settle({ child, candidates }, { suggestions }, { __params: params, __query });
   }
 
-  afterModel(model: Model, transition: Transition) { … }
+  deactivate() {
+    __abortPlan(this);
+  }
 }
 ```
 
-The template, `app/templates/users/show.gts`, is an ordinary `.gx`-compiled
-component. It receives `@model`, reads `load` values directly and `defer`
-values through request state. Query-parameter writes go through a small
-runtime helper that updates the controller's query parameters.
-
-`startPlan` (in `@emberscript/runtime/warp-drive`) holds what's specific to
-routes:
-- the abort signal tied to the transition
-- the dependency graph that decides what to send when
-- re-running only the entries whose inputs changed
-- the test waiters
+`plan.entry` starts an entry once the entries it reads have arrived, adds
+the signal and cache options to requests, and returns the response's
+`data`. `plan.settle` waits for `load` and passes `defer` entries to the
+page as promises, held by test waiters so `settled()` waits for them. It
+lives in `@emberscript/runtime/routes`.
 
 ## Checker codes
 
@@ -420,6 +465,12 @@ routes:
 | `PARAM_MISMATCH` | A declared param that isn't in the URL template, or disagrees with it about being optional |
 | `ROUTE_NAME`, `ROUTE_ARGS` | `navigate`, `urlFor` or `<LinkTo>` with an unknown route, missing or mistyped params, or unknown query parameters |
 | `PARENT_NOT_ANCESTOR` | `parent(name)` with a route that isn't an ancestor |
+| `PARENT_NAME` | `parent(…)` without a string route name |
+| `LOAD_REQUEST_IMPLIED` | `request(…)` written out in `load`/`defer` |
+| `LOAD_VALUE_IO` | A value entry (no request, no `await`) does I/O |
+| `LOAD_CACHE_ON_VALUE` | `fresh`/`background` on something that isn't a request |
+| `AWAIT_WITHOUT_SIGNAL` (warning) | An awaited call that can do I/O isn't given `signal` |
+| `LOCAL_SHADOWS_ELEMENT` | A block param named like an HTML element (`as \|p\|` hides `<p>`) |
 | `QUERY_WRITE_PLACE` | `query.x := …` outside an action or handler |
 
 All the component checks (boundaries, writes, I/O in derivations) apply to
@@ -537,6 +588,29 @@ Streaming responses, Server-Sent Events and WebSockets are designed in
 `docs/live.md`. In a route, a live value or `listen` usually goes in
 `defer`. In `load`, it makes the page wait for its first value. Leaving
 the route closes the connection.
+
+## Implementation status
+
+Implemented:
+- `route Name url '…' (params { … }, query { … })`, with typed and
+  validated params (404) and query params (default plus a warning)
+- `before`, `load`, `after`, `defer`, members, `<template>`,
+  `<template loading>`, `<template error as |e|>`
+- request, `await` and value entries; cache words; `catch`; `notFound`
+- parallel starts and ordering checks; abort signals by default
+- `parent(name)`, typed through a registry, with the ancestor check
+- the route class, controller and substate files, from `gx compile` and
+  the Vite mirror
+
+Not yet:
+- partial re-runs (a param or query change re-runs the whole `model()`),
+  `refresh(name)`, `affects`
+- `query.x := value` writes, `replace`
+- typed navigation (`ROUTE_NAME`, `ROUTE_ARGS`) and the route map
+- `LOAD_CHAIN`, `gx check --plan`, `ROUTE_AWAIT`, `REDIRECT_PLACE`
+- optional URL segments, `(…)`
+- route support in the playground's in-browser editor (it compiles to one
+  module)
 
 ## Open questions
 

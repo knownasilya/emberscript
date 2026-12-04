@@ -89,3 +89,38 @@ describe('routes', () => {
     expect(codes(`component A(@xs: string[]) {\n  <template>{#each @xs as |p|}<p>{p}</p>{/each}</template>\n}`)).toContain('LOCAL_SHADOWS_ELEMENT');
   });
 });
+
+describe('route values, parents and notFound', () => {
+  const child = (body: string, name = 'guard.browse.profile') =>
+    compile(`import { findRecord } from '@warp-drive/utilities/json-api'\ntype P = { id: string }\nexport default route Profile url '/profile/:profile_id' {\n${body}\n  <template>x</template>\n}\n`, { routeName: name });
+
+  it('computes values from parents without a request', () => {
+    const r = child(`  load {\n    kid: P = parent('guard.browse').child\n    p: P = findRecord('profile', params.profile_id)\n  }`);
+    expect(r.diagnostics).toEqual([]);
+    expect(r.files!.route).toContain(`parent('guard.browse').child, { kind: "value" }`);
+    expect(r.files!.route).toContain('const parent = <N extends keyof __RouteModels>(name: N): __RouteModels[N]');
+    expect(r.files!.route).toContain(`"guard.browse.profile": { kid: P; p: P }`);
+  });
+
+  it('fails with notFound', () => {
+    const r = child(`  load {\n    kid: P = parent('guard.browse').list.find((c: P) => c.id === params.profile_id) ?? notFound('nope')\n  }`);
+    expect(r.diagnostics).toEqual([]);
+    expect(r.files!.route).toContain("?? notFound('nope')");
+    expect(r.files!.route).toContain('const notFound = __notFound;');
+  });
+
+  it('only reads ancestors', () => {
+    expect(child(`  load {\n    x = parent('guard.invites').x\n  }`).diagnostics.map((d) => d.code)).toEqual(['PARENT_NOT_ANCESTOR']);
+    expect(child(`  load {\n    x = parent('application').x\n  }`).diagnostics).toEqual([]);
+  });
+
+  it('refuses I/O and cache words on values', () => {
+    const io = child(`  load {\n    x = fetch('/x')\n  }`).diagnostics.map((d) => d.code);
+    expect(io).toContain('LOAD_VALUE_IO');
+    expect(child(`  load {\n    x = fresh parent('guard').x\n  }`).diagnostics.map((d) => d.code)).toEqual(['LOAD_CACHE_ON_VALUE']);
+  });
+
+  it('does not ask for a signal when nothing awaited does I/O', () => {
+    expect(child(`  load {\n    x = await Promise.resolve(params.profile_id)\n  }`).diagnostics).toEqual([]);
+  });
+});

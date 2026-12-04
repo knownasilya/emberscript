@@ -15,5 +15,12 @@ Router.map(function () {
     this.route('posts');
     this.route('post', { path: '/posts/:post_id' });
   });
+  // `route` files: examples/guard/**/*.gx → app/routes, app/templates.
+  this.route('guard', function () {
+    this.route('invites');
+    this.route('browse', { path: '/browse/:child_id' }, function () {
+      this.route('profile', { path: '/profile/:profile_id' });
+    });
+  });
   // Add route declarations here
 });

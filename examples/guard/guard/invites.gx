@@ -1,0 +1,24 @@
+// /guard/invites: invitations this guardian sent that aren't accepted yet.
+import { query } from '@warp-drive/utilities/json-api'
+import type { Invite } from 'playground/lib/guard-types'
+
+export default route GuardInvites url '/invites' {
+  load {
+    invites: Invite[] = fresh query('invite', { invited_by: '1' })
+  }
+  pending = invites.filter((i) => !i.accepted_at)
+
+  <template>
+    <h2>Pending invites</h2>
+    {#if pending.length}
+      <ul>
+        {#each pending as |invite|}<li>{invite.email} <span class="role">({invite.role})</span></li>{/each}
+      </ul>
+    {else}
+      <p>Everyone you invited has joined.</p>
+    {/if}
+    <style>.role { color: #77716a; }</style>
+  </template>
+  <template loading><p>Loading invites…</p></template>
+  <template error as |e|><p>Couldn't load invites: {e.message}</p></template>
+}

@@ -32,6 +32,14 @@ export function routeFilePaths(template: string): Record<RouteFileKind, string> 
   };
 }
 
+/** The route's name from its template's path: `app/templates/users/show.gts` → `users.show`. */
+export function routeNameFor(template: string): string | null {
+  const parts = template.split(sep);
+  const at = parts.lastIndexOf('templates');
+  if (at < 0) return null;
+  return parts.slice(at + 1).join('.').replace(/\.gts$/, '');
+}
+
 /**
  * Rewrites the `.gx` file's relative imports for a file written elsewhere
  * (the route class lives in `app/routes`, not next to the source).

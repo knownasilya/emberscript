@@ -1,0 +1,63 @@
+// /guard/browse/:child_id/profile/:profile_id: one candidate, and suggesting
+// them as a match. The original loaded the profile, then its questions one
+// after the other, swallowing failures; here the questions are deferred, so
+// the profile shows as soon as it arrives.
+import { findRecord, query } from '@warp-drive/utilities/json-api'
+import { LinkTo } from '@ember/routing'
+import type { Profile, Question, Suggestion } from 'playground/lib/guard-types'
+
+export default route GuardBrowseProfile url '/profile/:profile_id' {
+  load {
+    child: Profile = parent('guard.browse').child
+    candidate: Profile = findRecord('profile', params.profile_id)
+    suggested: Suggestion[] = fresh query('suggestion', { child: child.id, candidate: params.profile_id })
+  }
+  defer {
+    questions: Question[] = query('question', { profile: params.profile_id })
+  }
+  source justSuggested: boolean := false
+
+  action suggest() drop {
+    await create('suggestion', { child: child.id, candidate: candidate.id, guardian: '1' })
+    justSuggested := true
+  }
+
+  <template>
+    <article>
+      <h3>{candidate.name}, {candidate.age}</h3>
+      <p>{candidate.church}</p>
+      {#if candidate.bio}<p>{candidate.bio}</p>{/if}
+      {#if suggested.length || justSuggested}
+        <p class="done">Suggested to {child.name}.</p>
+      {else}
+        <button disabled={pending(suggest)} {on "click" () => suggest()}>
+          {pending(suggest) ? 'Suggesting…' : `Suggest to ${child.name}`}
+        </button>
+        {#if failure(suggest)}<p class="error">{failure(suggest)?.message}</p>{/if}
+      {/if}
+      <h4>In their words</h4>
+      {#await}
+        {#each questions as |q|}
+          <dl><dt>{q.prompt}</dt><dd>{q.answer}</dd></dl>
+        {else}
+          <p>No answers yet.</p>
+        {/each}
+      {else loading}
+        <p>Loading answers…</p>
+      {else error as |e|}
+        <p class="error">Couldn't load answers: {e.message}</p>
+      {/await}
+      <LinkTo @route="guard.browse.index">← All candidates</LinkTo>
+    </article>
+    <style>
+      .done { color: #2f7d4f; }
+      .error { color: #b3261e; }
+      dt { font-weight: 600; }
+    </style>
+  </template>
+  <template loading><p>Loading profile…</p></template>
+  <template error as |e|>
+    <p>{e.status === 404 ? "That candidate doesn't exist." : `Couldn't load the profile: ${e.message}`}</p>
+    <LinkTo @route="guard.browse.index">← All candidates</LinkTo>
+  </template>
+}

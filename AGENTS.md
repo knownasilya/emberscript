@@ -94,3 +94,38 @@ Glimmer with single braces and JavaScript expressions: `{expr}`, `{bind x}`, `{#
 - [README.md](README.md): the full language reference.
 - [docs/design.md](docs/design.md): how it compiles.
 - [examples/](examples): one file per feature. `examples/mistakes.gx` shows what the checker refuses.
+
+## Routes
+
+A `route` file is a route's page, data and URL in one place. Put it under a
+folder that's mirrored (or compiled) into `app/templates`; the route class,
+controller and substates are written to `app/routes`, `app/controllers` and
+`app/templates` for you. The route map stays in `app/router.ts`.
+
+```gx
+import { findRecord, query } from '@warp-drive/utilities/json-api'
+import type { Profile, Question } from 'my-app/types'
+
+export default route GuardBrowseProfile url '/profile/:profile_id' {
+  load {                                             // the page waits for these
+    child: Profile = parent('guard.browse').child    // a value: no request
+    candidate: Profile = findRecord('profile', params.profile_id)   // a request
+  }
+  defer {                                            // these fill in after
+    questions: Question[] = query('question', { profile: params.profile_id })
+  }
+
+  <template>…{#await}{#each questions as |q|}…{/each}{else loading}…{else error as |e|}…{/await}</template>
+  <template loading><p>Loading…</p></template>
+  <template error as |e|>{#if e.status === 404}<p>Not found</p>{else}<p>{e.message}</p>{/if}</template>
+}
+```
+
+- An entry that calls a request builder is a request: don't write `request(…)`.
+- `await …` is for other async calls: pass it `{ signal }`.
+- Anything else is a value computed from `params`, `query`, `parent(…)` and
+  the lines above. Use `?? notFound('…')` for a 404.
+- A line reads only lines above it; `load` can't read `defer`.
+- Every request is aborted when the user leaves first. Don't add your own
+  `AbortController`.
+- See `examples/guard/` and `docs/routes.md`.

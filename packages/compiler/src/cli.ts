@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { compile } from './compile.js';
-import { rebaserFor, routeFilePaths, writeRouteFiles } from './route-files.js';
+import { rebaserFor, routeFilePaths, routeNameFor, writeRouteFiles } from './route-files.js';
 import { formatDiagnostic } from './format.js';
 import { CODES, explain } from './codes.js';
 import { DEFAULT_TYPES_DIR, writeTypes } from './types.js';
@@ -169,7 +169,7 @@ async function main(argv: string[]): Promise<number> {
     const ext0 = target === 'gts' ? '.gts' : '.js';
     const dest0 = (out ? join(resolve(out), relative(base, file)) : file).replace(/\.gx$/, ext0);
     const paths = command === 'compile' && target === 'gts' ? routeFilePaths(resolve(dest0)) : null;
-    const result = compile(source, { filename: name, target, strict, ...(paths ? { rebaseImport: rebaserFor(resolve(file), paths.route) } : {}) });
+    const result = compile(source, { filename: name, target, strict, ...(paths ? { rebaseImport: rebaserFor(resolve(file), paths.route), routeName: routeNameFor(resolve(dest0))! } : {}) });
     for (const d of result.diagnostics) {
       if (json) {
         const auto = fixFor(source, d);

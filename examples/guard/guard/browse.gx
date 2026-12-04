@@ -1,0 +1,52 @@
+// /guard/browse/:child_id: candidates for one child.
+//
+// The original route loaded every guarded profile again to find the child,
+// returned an error object as its model when anything failed, ran
+// Promise.all by hand, and couldn't cancel. Here:
+// - the child comes from the parent's data (no request),
+// - a child who isn't yours is a 404, shown by the error template,
+// - candidates and suggestions go out together (neither reads the other),
+// - suggestions fill in after the page shows (defer),
+// - leaving the page aborts whatever is still loading.
+import { query } from '@warp-drive/utilities/json-api'
+import { LinkTo } from '@ember/routing'
+import type FeaturesService from 'playground/services/features'
+import type { Profile, Suggestion } from 'playground/lib/guard-types'
+
+export default route GuardBrowse url '/browse/:child_id' {
+  before {
+    if (!features.discoveryEnabled) redirect('guard', { replace: true })
+  }
+  load {
+    child: Profile = parent('guard').children.find((c) => c.id === params.child_id) ?? notFound('That profile is not under your care.')
+    candidates: Profile[] = query('profile', { kind: 'candidate' })
+  }
+  defer {
+    suggestions: Suggestion[] = query('suggestion', { child: child.id })
+  }
+  service features: FeaturesService
+
+  <template>
+    <h2>Candidates for {child.name}</h2>
+    <p class="hint">
+      {#await}
+        You've suggested {suggestions.length} so far.
+      {else loading}
+        Checking your suggestions…
+      {else error as |e|}
+        Couldn't load your suggestions ({e.message}).
+      {/await}
+    </p>
+    {outlet}
+    <style>.hint { color: #77716a; font-size: 13px; }</style>
+  </template>
+  <template loading><p>Loading candidates…</p></template>
+  <template error as |e|>
+    {#if e.status === 404}
+      <p>{e.message}</p>
+    {else}
+      <p>Couldn't load candidates: {e.message}</p>
+    {/if}
+    <LinkTo @route="guard">Back to your children</LinkTo>
+  </template>
+}

@@ -1,0 +1,37 @@
+// /guard: a guardian's dashboard. Ported from covenantcourtship's
+// authenticated.guard routes. Its children's routes read what it loads
+// with parent('guard'), so they never request it again.
+import { query } from '@warp-drive/utilities/json-api'
+import { LinkTo } from '@ember/routing'
+import MockPanel from 'playground/components/mock-panel'
+import type { Profile } from 'playground/lib/guard-types'
+
+export default route Guard url '/guard' {
+  load {
+    children: Profile[] = query('profile', { guardian: '1', kind: 'child' })
+  }
+
+  <template>
+    <div class="guard">
+      <header>
+        <strong>Guardian</strong>
+        <nav>
+          <LinkTo @route="guard.index">Children</LinkTo>
+          <LinkTo @route="guard.invites">Invites</LinkTo>
+        </nav>
+        <span class="count">{children.length} under your care</span>
+      </header>
+      <main>{outlet}</main>
+      <MockPanel />
+    </div>
+    <style>
+      .guard { max-width: 760px; margin: 0 auto; padding: 24px; font-family: system-ui, sans-serif; }
+      header { display: flex; align-items: baseline; gap: 18px; border-bottom: 1px solid #e6e1da; padding-bottom: 10px; }
+      nav { display: flex; gap: 12px; }
+      .count { margin-left: auto; color: #77716a; font-size: 13px; }
+      main { padding: 12px 0 24px; }
+    </style>
+  </template>
+  <template loading><p>Loading your dashboard…</p></template>
+  <template error as |e|><p>Couldn't load your dashboard: {e.message}</p></template>
+}

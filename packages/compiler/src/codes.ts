@@ -187,6 +187,30 @@ export const CODES: Record<string, CodeInfo> = {
     bad: '{#each posts as |p|}<p>{p.title}</p>{/each}',
     good: '{#each posts as |post|}<p>{post.title}</p>{/each}',
   },
+  LOAD_VALUE_IO: {
+    title: 'An entry without a request is computed from what\'s loaded',
+    why: 'An entry that doesn\'t start with a request builder is a plain value (from params, parent routes, or entries above). I/O there would get no abort signal and no cache options.',
+    bad: "load { user = trpc.getUser(params.id) }",
+    good: "load { user = await trpc.getUser(params.id, { signal }) }\n// or a value: child = parent('guard').children.find((c) => c.id === params.child_id)",
+  },
+  LOAD_CACHE_ON_VALUE: {
+    title: '`fresh` and `background` are for requests',
+    why: 'They set the store\'s cache options. A computed value or an awaited call has no cache to refresh.',
+    bad: "load { child = fresh parent('guard').child }",
+    good: "load { child = parent('guard').child }",
+  },
+  PARENT_NOT_ANCESTOR: {
+    title: '`parent(name)` reads an ancestor route',
+    why: 'Ancestors are always entered before their children, so their `load` values exist. Any other route\'s data may never have loaded.',
+    bad: "// in guard.invites\nload { child = parent('guard.browse').child }",
+    good: "// in guard.browse.profile\nload { child = parent('guard.browse').child }",
+  },
+  PARENT_NAME: {
+    title: '`parent(…)` takes a route name',
+    why: 'The name is checked against the route\'s ancestors and gives `parent(…)` its type, so it must be written out.',
+    bad: 'load { x = parent(name).x }',
+    good: "load { x = parent('users.show').x }",
+  },
 };
 
 export function explain(code: string): string | null {

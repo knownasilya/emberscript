@@ -37,7 +37,7 @@ export default class MockPanel extends Component {
           <li class="log-{{entry.status}}">
             <span class="op">{{entry.op}}</span>
             <code>{{entry.method}} {{entry.url}}</code>
-            <span class="ms">{{if entry.ms (concat entry.ms " ms") "…"}}</span>
+            <span class="ms">{{if entry.ms (concat entry.ms " ms") "…"}}{{if (eq entry.status "aborted") " · aborted"}}</span>
           </li>
         {{else}}
           <li class="muted">No requests yet.</li>

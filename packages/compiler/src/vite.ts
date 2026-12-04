@@ -26,7 +26,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { compile } from './compile.js';
 import { formatDiagnostic } from './format.js';
-import { rebaserFor, routeFilePaths, writeRouteFiles } from './route-files.js';
+import { rebaserFor, routeFilePaths, routeNameFor, writeRouteFiles } from './route-files.js';
 import { DEFAULT_TYPES_DIR, TSCONFIG_HINT, tsconfigMissesTypes, writeTypes, writeTypesFor } from './types.js';
 
 export interface MirrorOption {
@@ -83,7 +83,7 @@ export function emberscript(options: EmberScriptOptions = {}) {
     }
     const source = readFileSync(file, 'utf8');
     const paths = routeFilePaths(dest);
-    const result = compile(source, { target: 'gts', filename: file, ...(paths ? { rebaseImport: rebaserFor(file, paths.route) } : {}) });
+    const result = compile(source, { target: 'gts', filename: file, ...(paths ? { rebaseImport: rebaserFor(file, paths.route), routeName: routeNameFor(dest)! } : {}) });
     const name = relative(root, file);
     const problems = result.diagnostics.map((d) => formatDiagnostic(d, source, name)).join('\n\n') || null;
     if (!result.ok) return problems;

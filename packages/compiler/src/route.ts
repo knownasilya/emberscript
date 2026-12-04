@@ -15,7 +15,7 @@
  */
 import { parse as babelParse } from '@babel/parser';
 import type { ArgDecl, AwaitMember, ComponentItem, EquationMember, LoadEntry, Member, RouteItem, Src, UrlInput } from './ast.js';
-import { walk, type Binding, type Resolver } from './expr.js';
+import { IO_GLOBALS, walk, type Binding, type Resolver } from './expr.js';
 
 type Report = (code: string, message: string, start: number, end: number, severity?: 'error' | 'warning') => void;
 
@@ -130,11 +130,12 @@ export function routeClass(
   imports: { text: string; locals: string[] }[],
   rebase: (specifier: string) => string,
   types: string[] = [],
+  routeName: string | null = null,
 ): RouteFiles {
   const services = item.members.filter((m): m is Extract<Member, { kind: 'service' }> => m.kind === 'service');
   const entryNames = [...item.load, ...item.defer].map((e) => e.name);
   const loadNames = new Set(item.load.map((e) => e.name));
-  const baseLocals = ['params', 'query', 'parent', 'redirect', 'signal'];
+  const baseLocals = ['params', 'query', 'parent', 'redirect', 'signal', 'notFound'];
 
   const resolverFor = (locals: string[]): Resolver => (n) => {
     if (n === 'query' && locals.includes(n)) {
@@ -159,12 +160,36 @@ export function routeClass(
   const entryLines: string[] = [];
   const seen: string[] = [];
   const typeOf = (n: string) => [...item.load, ...item.defer].find((e) => e.name === n)?.type ?? null;
+  const resolveEntry = resolverFor([...baseLocals, ...entryNames]);
+  const rootOf = (node: any): any => {
+    while (node?.type?.startsWith('TS')) node = node.expression;
+    return node;
+  };
+  /** Whether a call can do I/O: a service's method, an import, or fetch & co. */
+  const ioCalls = (text: string) =>
+    [...text.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\s*(?:\??\.\s*[\w$]+\s*)*\(/g)].some((m) => {
+      const b = resolveEntry(m[1]);
+      return b ? b.kind === 'service' || b.kind === 'module-io' : IO_GLOBALS.has(m[1]);
+    });
   const checkEntry = (e: LoadEntry, block: 'load' | 'defer') => {
+    // What kind of entry: a request (a call to an imported builder), an
+    // awaited call, or a value computed from what's already loaded.
+    const probe = walk(e.expr, { mode: 'expr', imperative: true, resolve: resolveEntry, report: () => {}, context: '' });
+    const top = rootOf(probe.ast);
+    const topBinding = top?.type === 'CallExpression' && top.callee.type === 'Identifier' ? resolveEntry(top.callee.name) : undefined;
+    const topCallee = topBinding?.called ?? topBinding;
+    const kind: 'request' | 'await' | 'value' = e.isAwait ? 'await' : topCallee && (topCallee.kind === 'module' || topCallee.kind === 'module-io') ? 'request' : 'value';
+    if (kind === 'value' && e.cache) {
+      report('LOAD_CACHE_ON_VALUE', `\`${e.cache}\` is a cache option for requests, and \`${e.name}\` isn't a request`, e.span.start, e.nameSpan.end);
+    }
     const w = walk(e.expr, {
       mode: 'expr',
-      imperative: true,
-      resolve: resolverFor([...baseLocals, ...entryNames]),
-      report: (c, m, s, en) => report(c, m, s, en),
+      imperative: kind !== 'value',
+      resolve: resolveEntry,
+      report: (c, m, s, en) =>
+        c === 'IO_IN_DERIVATION'
+          ? report('LOAD_VALUE_IO', `\`${e.name}\` isn't a request, so it's computed from what's loaded and can't do I/O: start it with a request builder (\`findRecord(…)\`, \`query(…)\`) or write \`await …(…, { signal })\``, s, en)
+          : report(c, m, s, en),
       context: `\`${e.name}\` in \`${block}\``,
     });
     const reads = [...w.locals].filter((n) => entryNames.includes(n));
@@ -180,13 +205,13 @@ export function routeClass(
     if (!e.isAwait && callee?.type === 'CallExpression' && callee.callee.type === 'Identifier' && callee.callee.name === 'request') {
       report('LOAD_REQUEST_IMPLIED', `in \`${block}\`, \`request(…)\` is implied: write \`${e.name} = findRecord(…)\` (or another request)`, e.expr.start, e.expr.start + 7);
     }
-    if (e.isAwait && !/\bsignal\b/.test(e.expr.text)) {
+    if (e.isAwait && ioCalls(e.expr.text) && !/\bsignal\b/.test(e.expr.text)) {
       report('AWAIT_WITHOUT_SIGNAL', `pass \`signal\` to the call so leaving the route cancels it: \`await …(…, { signal })\`. Only the function you call can stop its work`, e.span.start, e.nameSpan.end, 'warning');
     }
     seen.push(e.name);
     const deps = reads.filter((r) => r !== e.name);
     const opts: string[] = [];
-    opts.push(`kind: ${JSON.stringify(e.isAwait ? 'await' : 'request')}`);
+    opts.push(`kind: ${JSON.stringify(kind)}`);
     if (e.cache) opts.push(`cache: ${JSON.stringify(e.cache)}`);
     if (e.catchExpr) {
       const cw = walk(e.catchExpr, { mode: 'expr', imperative: false, resolve: resolverFor([...baseLocals, ...entryNames, ...(e.catchParam ? [e.catchParam] : [])]), report: (c, m, s, en) => report(c, m, s, en), context: 'a catch fallback' });
@@ -199,6 +224,18 @@ export function routeClass(
   };
   for (const e of item.load) checkEntry(e, 'load');
   for (const e of item.defer) checkEntry(e, 'defer');
+
+  // `parent(name)` reads an ancestor's loaded values: only ancestors are
+  // guaranteed to have loaded.
+  for (const e of [...item.load, ...item.defer]) {
+    for (const m of e.expr.text.matchAll(/(?<![.\w$])parent\s*\(\s*(?:(['"])([^'"]*)\1)?/g)) {
+      const at = e.expr.start + m.index!;
+      if (m[2] == null) report('PARENT_NAME', '`parent(…)` takes a route name as a string, e.g. `parent(\'users.show\')`', at, at + m[0].length);
+      else if (routeName && !(routeName.startsWith(m[2] + '.') || m[2] === 'application')) {
+        report('PARENT_NOT_ANCESTOR', `\`${m[2]}\` isn't a parent of \`${routeName}\`, so its data may not be loaded: only ancestors are entered before this route`, at, at + m[0].length);
+      }
+    }
+  }
 
   // ---- guards
   const guard = (body: Src, locals: string[], context: string) => {
@@ -231,10 +268,11 @@ export function routeClass(
   const inputs = note(`    const params = __urlParams(raw, ${spec(params, false)}) as ${paramsType};\n    const __query = __urlQuery(raw, ${spec(item.query, true)}) as ${queryType};`);
   if (item.before) {
     code.push(`  async beforeModel(transition: Transition) {`);
-    code.push(`    const raw = { ...(transition.to?.params ?? {}), ...(transition.to?.queryParams ?? {}) } as Record<string, unknown>;`);
+    code.push(`    const raw = __rawInputs(this, transition);`);
     code.push(inputs);
     code.push(`    const redirect = __redirect(this, transition);`);
-    code.push(`    void params; void __query; void redirect;`);
+    code.push(`    const notFound = __notFound;`);
+    code.push(`    void params; void __query; void redirect; void notFound;`);
     code.push(`    ${guard(item.before, [], 'the `before` guard')}`);
     code.push(`  }`);
     code.push('');
@@ -242,8 +280,13 @@ export function routeClass(
   code.push(`  async model(raw: Record<string, unknown>, transition: Transition) {`);
   code.push(inputs);
   code.push(`    const plan = __plan(this, transition);`);
-  code.push(`    const parent = (name: string) => this.modelFor(name) as any;`);
-  code.push(`    void parent;`);
+  code.push(
+    routeName
+      ? `    const parent = <N extends keyof __RouteModels>(name: N): __RouteModels[N] => this.modelFor(name) as __RouteModels[N];`
+      : `    const parent = (name: string): any => this.modelFor(name);`,
+  );
+  code.push(`    const notFound = __notFound;`);
+  code.push(`    void parent; void notFound;`);
   for (const l of entryLines) code.push(`    ${l}`);
   code.push(
     `    return plan.settle({ ${item.load.map((e) => e.name).join(', ')} }, { ${item.defer.map((e) => e.name).join(', ')} }, { __params: params, __query });`,
@@ -263,6 +306,14 @@ export function routeClass(
   code.push(`    __abortPlan(this);`);
   code.push(`  }`);
   code.push(`}`);
+
+  // The route's loaded values, by route name, for children's `parent(…)`.
+  if (routeName) {
+    const t = (e: LoadEntry) => e.type ?? 'any';
+    const fields = [...item.load.map((e) => `${e.name}: ${t(e)}`), ...item.defer.map((e) => `${e.name}: Promise<${t(e)}>`)];
+    code.push('');
+    code.push(note(`declare module '@emberscript/runtime/routes' {\n  interface RouteModels {\n    ${JSON.stringify(routeName)}: { ${fields.join('; ')} };\n  }\n}`));
+  }
 
   // Module-level types the class uses (and the types those use).
   const decls: string[] = [];
@@ -285,7 +336,8 @@ export function routeClass(
     "import type Transition from '@ember/routing/transition';",
     "import type RouterService from '@ember/routing/router-service';",
     "import type { Store } from '@warp-drive/core';",
-    "import { plan as __plan, abortPlan as __abortPlan, urlParams as __urlParams, urlQuery as __urlQuery, redirect as __redirect } from '@emberscript/runtime/routes';",
+    "import { plan as __plan, abortPlan as __abortPlan, urlParams as __urlParams, urlQuery as __urlQuery, redirect as __redirect, notFound as __notFound, rawInputs as __rawInputs } from '@emberscript/runtime/routes';",
+    ...(routeName ? ["import type { RouteModels as __RouteModels } from '@emberscript/runtime/routes';"] : []),
   ];
   for (const imp of imports) {
     const needed = imp.locals.filter((l) => used.has(l));

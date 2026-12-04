@@ -16,7 +16,12 @@ interface StoreLike {
 
 interface RouteLike {
   store: StoreLike;
-  router: { transitionTo(...args: unknown[]): unknown; replaceWith(...args: unknown[]): unknown };
+  router: {
+    transitionTo(...args: unknown[]): unknown;
+    replaceWith(...args: unknown[]): unknown;
+    on?(event: 'routeWillChange', cb: (t: unknown) => void): unknown;
+    off?(event: 'routeWillChange', cb: (t: unknown) => void): unknown;
+  };
 }
 
 interface TransitionLike {
@@ -25,17 +30,36 @@ interface TransitionLike {
 }
 
 export interface EntryOptions {
-  /** `request`: the value is a request for the store; `await`: a promise. */
-  kind: 'request' | 'await';
+  /**
+   * `request`: the value is a request for the store; `await`: a promise;
+   * `value`: computed from what's already loaded (no I/O).
+   */
+  kind: 'request' | 'await' | 'value';
   cache?: 'fresh' | 'background';
   fallback?: (error: unknown) => unknown;
 }
+
+/**
+ * Every route's loaded values, by route name, for `parent(name)`. Each
+ * compiled route adds itself:
+ *
+ * ```ts
+ * declare module '@emberscript/runtime/routes' {
+ *   interface RouteModels { 'users.show': { user: User } }
+ * }
+ * ```
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface RouteModels {}
 
 /** A route's current plan, so leaving the route (or a newer plan) aborts it. */
 const plans = new WeakMap<object, Plan>();
 
 export class Plan {
   readonly controller = new AbortController();
+  /** Whether `load` has finished (or failed): the page has what it needs. */
+  settled = false;
+  #onSettle: (() => void)[] = [];
   #route: RouteLike;
   #load: Promise<unknown>[] = [];
 
@@ -56,7 +80,7 @@ export class Plan {
     const p = Promise.all(deps).then(async (values) => {
       if (signal.aborted) throw abortError(name);
       const value = await run({ signal }, ...values);
-      if (options.kind === 'await') return value as T;
+      if (options.kind !== 'request') return value as T;
       const req = { ...(value as Record<string, unknown>), signal } as Record<string, unknown>;
       if (options.cache === 'fresh') req.cacheOptions = { ...(req.cacheOptions as object), reload: true };
       if (options.cache === 'background') req.cacheOptions = { ...(req.cacheOptions as object), backgroundReload: true };
@@ -85,6 +109,21 @@ export class Plan {
    */
   async settle(load: Record<string, Promise<unknown>>, defer: Record<string, Promise<unknown>>, extra: Record<string, unknown>): Promise<Record<string, unknown>> {
     try {
+      return await this.#settle(load, defer, extra);
+    } finally {
+      this.settled = true;
+      for (const f of this.#onSettle.splice(0)) f();
+    }
+  }
+
+  /** Runs `f` once `load` has settled. */
+  whenSettled(f: () => void): void {
+    if (this.settled) f();
+    else this.#onSettle.push(f);
+  }
+
+  async #settle(load: Record<string, Promise<unknown>>, defer: Record<string, Promise<unknown>>, extra: Record<string, unknown>): Promise<Record<string, unknown>> {
+    try {
       const keys = Object.keys(load);
       const values = await Promise.all(keys.map((k) => load[k]));
       const model: Record<string, unknown> = { ...extra, ...defer };
@@ -103,7 +142,28 @@ export function plan(route: RouteLike, transition?: TransitionLike): Plan {
   plans.get(route)?.controller.abort();
   const p = new Plan(route);
   plans.set(route, p);
-  // A transition that's abandoned (another one started) aborts its plan.
+  // Another transition starting before this one's `load` has arrived
+  // abandons it: stop its requests now. (The router only rejects the old
+  // transition once its pending model resolves, which is too late.) After
+  // `load` settles, leaving the route or re-running `model()` aborts the
+  // plan instead, so `defer` entries keep loading while you move into a
+  // child route.
+  const router = route.router;
+  if (router.on && router.off) {
+    const onChange = (t: unknown) => {
+      // Loading and error substates are intermediate: they don't replace us.
+      if ((t as { isIntermediate?: boolean })?.isIntermediate) return;
+      if (t !== transition && !p.settled) p.controller.abort();
+    };
+    router.on('routeWillChange', onChange);
+    let listening = true;
+    const stop = () => {
+      if (listening) router.off!('routeWillChange', onChange);
+      listening = false;
+    };
+    p.whenSettled(stop);
+    p.signal.addEventListener('abort', stop, { once: true });
+  }
   transition?.promise?.then(
     () => {},
     () => {
@@ -144,6 +204,11 @@ class InvalidParam extends Error {
   status = 404;
 }
 
+/** `notFound(message)` in a route: fails it with a 404, shown by its error template. */
+export function notFound(message = 'Not found'): never {
+  throw new InvalidParam(message);
+}
+
 function coerce(raw: unknown, type: Spec): { ok: true; value: unknown } | { ok: false } {
   if (typeof type === 'object' && 'array' in type) {
     const items = Array.isArray(raw) ? raw : raw == null || raw === '' ? [] : [raw];
@@ -167,6 +232,23 @@ function coerce(raw: unknown, type: Spec): { ok: true; value: unknown } | { ok: 
     return { ok: false };
   }
   return type.oneOf.includes(raw) ? { ok: true, value: raw } : { ok: false };
+}
+
+interface RouteInfoLike {
+  name: string;
+  params?: Record<string, unknown>;
+  queryParams?: Record<string, unknown>;
+  parent?: RouteInfoLike | null;
+}
+
+/**
+ * This route's params and the query params of a transition, for guards
+ * (`beforeModel` gets no params; `transition.to` is the leaf route).
+ */
+export function rawInputs(route: { routeName?: string }, transition: { to?: RouteInfoLike | null }): Record<string, unknown> {
+  let info = transition.to ?? null;
+  while (info && info.name !== route.routeName) info = info.parent ?? null;
+  return { ...(info?.params ?? {}), ...(transition.to?.queryParams ?? {}) };
 }
 
 /** Validates params from the URL: an invalid one is a 404. */

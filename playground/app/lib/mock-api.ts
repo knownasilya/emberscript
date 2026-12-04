@@ -30,6 +30,28 @@ export const SEED: Record<string, Row[]> = {
     { id: '2', attributes: { title: 'The first bug', body: 'An actual moth, taped into the log book.', author: '2' } },
     { id: '3', attributes: { title: 'Nanoseconds', body: 'A foot of wire, give or take.', author: '2' } },
   ],
+  // The guard example (examples/guard): a guardian (user 1) browsing
+  // candidates for the children under their care.
+  profile: [
+    { id: 'c1', attributes: { name: 'Miriam', age: 22, church: 'Grace Fellowship', kind: 'child', guardian: '1' } },
+    { id: 'c2', attributes: { name: 'Samuel', age: 25, church: 'Grace Fellowship', kind: 'child', guardian: '1' } },
+    { id: 'p1', attributes: { name: 'Daniel', age: 26, church: 'Hope Chapel', kind: 'candidate', guardian: '2', bio: 'Carpenter; teaches Sunday school.' } },
+    { id: 'p2', attributes: { name: 'Hannah', age: 23, church: 'Trinity Reformed', kind: 'candidate', guardian: '3', bio: 'Nurse; sings in the choir.' } },
+    { id: 'p3', attributes: { name: 'Josiah', age: 24, church: 'Hope Chapel', kind: 'candidate', guardian: '2', bio: 'Studying engineering.' } },
+    { id: 'p4', attributes: { name: 'Ruth', age: 21, church: 'Cornerstone', kind: 'candidate', guardian: '3', bio: 'Teaches piano to children.' } },
+  ],
+  invite: [
+    { id: '1', attributes: { email: 'aunt.martha@example.com', role: 'elder', invited_by: '1', accepted_at: null } },
+    { id: '2', attributes: { email: 'pastor.john@example.com', role: 'pastor', invited_by: '1', accepted_at: '2026-10-02' } },
+    { id: '3', attributes: { email: 'uncle.peter@example.com', role: 'elder', invited_by: '1', accepted_at: null } },
+  ],
+  suggestion: [{ id: '1', attributes: { child: 'c1', candidate: 'p1', guardian: '1' } }],
+  question: [
+    { id: '1', attributes: { profile: 'p1', prompt: 'What does a faithful week look like for you?', answer: 'Work, Wednesday study, and Sunday with family.' } },
+    { id: '2', attributes: { profile: 'p1', prompt: 'Who has shaped your faith most?', answer: 'My grandfather.' } },
+    { id: '3', attributes: { profile: 'p2', prompt: 'What does a faithful week look like for you?', answer: 'Shifts at the clinic and choir practice.' } },
+    { id: '4', attributes: { profile: 'p3', prompt: 'Who has shaped your faith most?', answer: 'Our youth pastor.' } },
+  ],
 };
 
 export interface LogEntry {
@@ -37,7 +59,7 @@ export interface LogEntry {
   op: string;
   method: string;
   url: string;
-  status: 'pending' | 'ok' | 'error';
+  status: 'pending' | 'ok' | 'error' | 'aborted';
   ms: number;
 }
 
@@ -75,6 +97,7 @@ function resource(type: string, row: Row) {
 
 function sleep(ms: number, signal?: AbortSignal | null) {
   return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('aborted', 'AbortError'));
     const t = setTimeout(resolve, ms);
     signal?.addEventListener('abort', () => {
       clearTimeout(t);
@@ -93,7 +116,7 @@ class MockError extends Error {
 
 function table(type: string): Row[] {
   const rows = mock.db[type];
-  if (!rows) throw new MockError(`Mock API: there is no \`${type}\` collection (try user, todo or post)`, 404);
+  if (!rows) throw new MockError(`Mock API: there is no \`${type}\` collection (try user, todo, post, profile, invite, suggestion or question)`, 404);
   return rows;
 }
 
@@ -183,7 +206,8 @@ export const MockHandler: Handler = {
       mock.updateLog(entry, { status: 'ok', ms: Math.round(performance.now() - started) });
       return content as T;
     } catch (e) {
-      mock.updateLog(entry, { status: 'error', ms: Math.round(performance.now() - started) });
+      const aborted = (e as { name?: string })?.name === 'AbortError';
+      mock.updateLog(entry, { status: aborted ? 'aborted' : 'error', ms: Math.round(performance.now() - started) });
       throw e;
     }
   },

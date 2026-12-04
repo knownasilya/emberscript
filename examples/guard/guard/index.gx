@@ -1,0 +1,22 @@
+// /guard: the children list. Nothing to load: the parent route has them.
+import { LinkTo } from '@ember/routing'
+import type { Profile } from 'playground/lib/guard-types'
+
+export default route GuardIndex url '/' {
+  load {
+    children: Profile[] = parent('guard').children
+  }
+
+  <template>
+    <h2>Children</h2>
+    <ul>
+      {#each children as |child|}
+        <li>
+          <strong>{child.name}</strong>, {child.age} · {child.church}
+          <LinkTo @route="guard.browse" @model={child.id}>Browse candidates</LinkTo>
+        </li>
+      {/each}
+    </ul>
+    <p><LinkTo @route="guard.browse" @model="nobody">A child who isn't yours</LinkTo> shows the 404 page.</p>
+  </template>
+}
