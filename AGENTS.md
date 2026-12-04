@@ -91,8 +91,8 @@ Glimmer with single braces and JavaScript expressions: `{expr}`, `{bind x}`, `{#
 
 ## Further reading
 
-- [README.md](README.md): the full language reference.
-- [docs/design.md](docs/design.md): how it compiles.
+- [docs/guides/](docs/guides) and [docs/reference/syntax.md](docs/reference/syntax.md): the language, step by step and on one page.
+- [docs/reference/compiled-output.md](docs/reference/compiled-output.md): what it compiles to.
 - [examples/](examples): one file per feature. `examples/mistakes.gx` shows what the checker refuses.
 
 ## Routes

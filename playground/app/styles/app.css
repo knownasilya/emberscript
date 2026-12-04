@@ -162,3 +162,73 @@ code { font-family: var(--mono); font-size: 0.92em; }
 
 .compiled-page { max-width: 760px; margin: 0 auto; padding: 24px; }
 .compiled-page > section { border-top: 1px solid var(--border); padding: 12px 0 20px; }
+
+/* Docs: rendered markdown (app/components/markdown.gts). Global, because the
+   HTML comes from markdown-it rather than a template. */
+.markdown { font-size: 16px; line-height: 1.7; color: var(--fg); min-width: 0; overflow-wrap: break-word; }
+.markdown h1 { font-size: clamp(28px, 4vw, 38px); line-height: 1.15; letter-spacing: -0.02em; margin: 0 0 20px; }
+.markdown h2 { font-size: 24px; letter-spacing: -0.01em; margin: 44px 0 12px; padding-top: 20px; border-top: 1px solid var(--border); }
+.markdown h3 { font-size: 18px; margin: 32px 0 8px; }
+.markdown h4 { font-size: 16px; margin: 24px 0 6px; }
+.markdown :is(h2, h3, h4) { scroll-margin-top: 16px; }
+.markdown .anchor { margin-left: 8px; color: var(--muted); text-decoration: none; opacity: 0; font-weight: 400; }
+.markdown :is(h2, h3, h4):hover .anchor, .markdown .anchor:focus { opacity: 1; }
+.markdown p, .markdown ul, .markdown ol { margin: 0 0 16px; }
+.markdown li { margin: 4px 0; }
+.markdown li > p { margin: 0; }
+.markdown a { color: var(--accent); text-decoration: none; }
+.markdown a:hover { text-decoration: underline; }
+.markdown blockquote { margin: 0 0 16px; padding: 8px 16px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0; }
+.markdown blockquote p:last-child { margin: 0; }
+.markdown :not(pre) > code { background: var(--active-line); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; font-size: 0.86em; }
+.markdown hr { border: none; border-top: 1px solid var(--border); margin: 32px 0; }
+.markdown .table { overflow-x: auto; margin: 0 0 20px; border: 1px solid var(--border); border-radius: 8px; }
+.markdown table { border-collapse: collapse; width: 100%; font-size: 14.5px; line-height: 1.5; }
+.markdown th, .markdown td { text-align: left; vertical-align: top; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.markdown tr:last-child td { border-bottom: none; }
+.markdown th { background: var(--panel); font-weight: 600; }
+.markdown .md-code { margin: 0 0 20px; border: 1px solid var(--border); border-radius: 8px; background: var(--editor-bg); overflow: hidden; }
+.markdown .md-code-bar { display: flex; align-items: center; gap: 12px; padding: 4px 12px; border-bottom: 1px solid var(--border); font: 12px/1.6 var(--sans); color: var(--muted); }
+.markdown .md-code-bar .lang { font-family: var(--mono); }
+.markdown .md-code-bar .open { margin-left: auto; font-weight: 600; }
+.markdown pre { margin: 0; padding: 14px 16px; overflow-x: auto; font: 13.5px/1.6 var(--mono); tab-size: 2; }
+.markdown pre code { font-size: inherit; }
+.markdown .syn-keyword { color: var(--syn-keyword); }
+.markdown .syn-keyword.gx { font-weight: 600; }
+.markdown .syn-string { color: var(--syn-string); }
+.markdown .syn-number { color: var(--syn-number); }
+.markdown .syn-comment { color: var(--syn-comment); font-style: italic; }
+.markdown .syn-tag { color: var(--syn-tag); }
+.markdown .syn-attr { color: var(--syn-attr); }
+.markdown .syn-type { color: var(--syn-type); }
+.markdown .syn-fn { color: var(--syn-fn); }
+
+@media (max-width: 640px) {
+  .markdown { font-size: 15.5px; }
+  .markdown pre { font-size: 12.5px; padding: 12px; }
+  .markdown h2 { font-size: 21px; }
+}
+
+/* Docs: the page's contents. A column on the right on wide screens; folded
+   under the title on narrow ones. */
+.doc .toc { display: none; }
+.doc .toc strong { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 8px; }
+.doc .toc ul, .toc-fold ul { list-style: none; margin: 0; padding: 0; }
+.doc .toc li { margin: 0; }
+.doc .toc a { display: block; padding: 3px 0; color: var(--muted); text-decoration: none; font-size: 13.5px; line-height: 1.4; }
+.doc .toc a:hover { color: var(--accent); }
+.toc-fold { margin: 0 0 24px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 14.5px; }
+.toc-fold summary { cursor: pointer; padding: 8px 14px; font-weight: 600; }
+.toc-fold ul { padding: 0 14px 10px; }
+.toc-fold li { margin: 2px 0; }
+@media (max-width: 1099px) {
+  .doc .markdown { display: flex; flex-direction: column; }
+  .doc .markdown > * { order: 2; }
+  .doc .markdown > h1 { order: 0; }
+  .doc .markdown > .toc-fold { order: 1; }
+}
+@media (min-width: 1100px) {
+  .doc.with-toc { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 40px; }
+  .doc .toc { display: block; position: sticky; top: 16px; align-self: start; max-height: calc(100vh - 32px); overflow-y: auto; }
+  .toc-fold { display: none; }
+}

@@ -13,6 +13,9 @@ interface RouterDSL {
 }
 
 export default function emberscriptRoutes(this: RouterDSL): void {
+  this.route("docs", function () {
+    this.route("page", { path: "/:section/:slug" });
+  });
   this.route("guard", function () {
     this.route("browse", { path: "/browse/:child_id" }, function () {
       this.route("profile", { path: "/profile/:profile_id" });

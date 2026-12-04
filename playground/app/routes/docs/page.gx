@@ -1,0 +1,73 @@
+// /docs/:section/:slug: one page of the guides, reference or design notes.
+import { LinkTo } from '@ember/routing'
+import pure { findPage, neighbors } from 'playground/lib/docs'
+import { REPO } from 'playground/lib/docs'
+import Markdown from 'playground/components/markdown'
+import type { DocPage } from 'playground/lib/docs'
+
+export default route DocsPage url '/:section/:slug' {
+  load {
+    page: DocPage = findPage(params.section, params.slug) ?? notFound('There is no docs page here.')
+  }
+
+  around = neighbors(page)
+  editUrl = page.path ? `${REPO}/blob/main/${page.path}` : null
+
+  <template>
+    {#if page.section === 'design'}
+      <p class="design-note">
+        <strong>Design note.</strong> This is a proposal or working note, not a guide: parts of it may
+        not be built yet, or may have changed since.
+      </p>
+    {/if}
+    <Markdown @page={page} />
+    <footer class="page-foot">
+      {#if page.section === 'guides'}
+        <nav class="pager" aria-label="Guides">
+          {#let around.prev as |prevPage|}
+            {#if prevPage}
+              <LinkTo @route="docs.page" @models={prevPage.models} class="prev">
+                <small>Previous</small>{prevPage.title}
+              </LinkTo>
+            {/if}
+          {/let}
+          {#let around.next as |nextPage|}
+            {#if nextPage}
+              <LinkTo @route="docs.page" @models={nextPage.models} class="next">
+                <small>Next</small>{nextPage.title}
+              </LinkTo>
+            {/if}
+          {/let}
+        </nav>
+      {/if}
+      {#if editUrl}
+        <a class="edit" href={editUrl}>View this page on GitHub</a>
+      {/if}
+    </footer>
+    <style>
+      .design-note { margin: 0 0 24px; padding: 10px 14px; border: 1px solid var(--warn); border-radius: 8px; color: var(--fg); background: var(--panel); font-size: 14.5px; }
+      .page-foot { margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--border); }
+      .pager { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
+      .pager :global(a) { display: flex; flex-direction: column; padding: 12px 16px; border: 1px solid var(--border); border-radius: 10px; color: var(--fg); text-decoration: none; font-weight: 600; }
+      .pager :global(a:hover) { border-color: var(--accent); color: var(--accent); }
+      .pager :global(a small) { font-weight: 400; color: var(--muted); font-size: 12.5px; }
+      .pager :global(a.next) { grid-column: 2; text-align: right; }
+      .edit { font-size: 13.5px; color: var(--muted); }
+    </style>
+  </template>
+  <template loading><p>Loading…</p></template>
+  <template error as |e|>
+    <div class="missing">
+      {#if e.status === 404}
+        <h1>Page not found</h1>
+        <p>{e.message} It may have moved: the <LinkTo @route="docs.index">docs overview</LinkTo> lists every page.</p>
+      {else}
+        <h1>Something went wrong</h1>
+        <p>{e.message}</p>
+      {/if}
+    </div>
+    <style>
+      h1 { font-size: 30px; margin: 0 0 12px; }
+    </style>
+  </template>
+}

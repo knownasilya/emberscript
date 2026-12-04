@@ -43,6 +43,8 @@ export source hour12 := false      // a cell; `import { hour12 } from './clock.g
 A **resource** is a component without a template. It has sources, equations, effects and services like a component, and it computes a `value`. A component reads it with `use`:
 
 ```gx
+export source hour12 := false
+
 export resource Clock(@locale: string, @zone: string) {
   source now := new Date()
   effect () {
