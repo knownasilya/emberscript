@@ -96,7 +96,7 @@ export function modelInterface(item: RouteItem, name: string, params: UrlInput[]
 }
 
 /** The params of a route: from its URL template, narrowed by `params { … }`. */
-export function resolveParams(item: RouteItem, report: Report): UrlInput[] {
+export function resolveParams(item: RouteItem & { url: string }, report: Report): UrlInput[] {
   if (/[()]/.test(item.url)) {
     report('ROUTE_URL_OPTIONAL', 'optional URL parts `(…)` aren\'t supported yet: declare a second route for the shorter URL', item.urlSpan.start, item.urlSpan.end);
   }
@@ -179,6 +179,9 @@ export function routeClass(
     const topBinding = top?.type === 'CallExpression' && top.callee.type === 'Identifier' ? resolveEntry(top.callee.name) : undefined;
     const topCallee = topBinding?.called ?? topBinding;
     const kind: 'request' | 'await' | 'value' = e.isAwait ? 'await' : topCallee && (topCallee.kind === 'module' || topCallee.kind === 'module-io') ? 'request' : 'value';
+    if (!e.type) {
+      report('LOAD_TYPE_REQUIRED', `give \`${e.name}\` a type, e.g. \`${e.name}: User = …\`: it's what the page and child routes' \`parent(…)\` see, and requests aren't typed`, e.nameSpan.start, e.nameSpan.end);
+    }
     if (kind === 'value' && e.cache) {
       report('LOAD_CACHE_ON_VALUE', `\`${e.cache}\` is a cache option for requests, and \`${e.name}\` isn't a request`, e.span.start, e.nameSpan.end);
     }

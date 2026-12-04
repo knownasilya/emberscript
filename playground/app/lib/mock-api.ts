@@ -30,7 +30,7 @@ export const SEED: Record<string, Row[]> = {
     { id: '2', attributes: { title: 'The first bug', body: 'An actual moth, taped into the log book.', author: '2' } },
     { id: '3', attributes: { title: 'Nanoseconds', body: 'A foot of wire, give or take.', author: '2' } },
   ],
-  // The guard example (examples/guard): a guardian (user 1) browsing
+  // The guard example (playground/app/routes/guard*.gx): a guardian (user 1) browsing
   // candidates for the children under their care.
   profile: [
     { id: 'c1', attributes: { name: 'Miriam', age: 22, church: 'Grace Fellowship', kind: 'child', guardian: '1' } },

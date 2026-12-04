@@ -2,7 +2,7 @@
 import { LinkTo } from '@ember/routing'
 import type { Profile } from 'playground/lib/guard-types'
 
-export default route GuardIndex url '/' {
+export default route GuardIndex {
   load {
     children: Profile[] = parent('guard').children
   }

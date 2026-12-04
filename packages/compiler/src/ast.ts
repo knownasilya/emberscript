@@ -232,7 +232,8 @@ export interface RouteItem {
   isDefault: boolean;
   name: string;
   nameSpan: Span;
-  url: string;
+  /** Null when left out: `/` for an index route, `/<name>` otherwise. */
+  url: string | null;
   urlSpan: Span;
   params: UrlInput[];
   query: UrlInput[];

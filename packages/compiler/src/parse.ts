@@ -425,13 +425,17 @@ class Parser {
     const { name, end: nameEnd } = this.ident(i, 'a route name');
     if (!/^[A-Z]/.test(name)) this.fail('COMPONENT_NAME', `route names start with a capital letter: \`${name}\``, nameStart, nameEnd);
     i = skipTrivia(src, nameEnd);
-    if (!wordAt(src, i, 'url')) this.fail('ROUTE_URL', `expected \`url '…'\` after the route name: \`route ${name} url '/posts/:post_id'\``, i);
-    i = skipTrivia(src, i + 3);
-    if (src[i] !== "'" && src[i] !== '"') this.fail('ROUTE_URL', 'the URL is a quoted string: `url \'/posts/:post_id\'`', i);
-    const urlEnd = skipString(src, i);
-    const url = src.slice(i + 1, urlEnd - 1);
-    const urlSpan = { start: i, end: urlEnd };
-    i = skipTrivia(src, urlEnd);
+    // `url '…'` is optional: an index route defaults to `/`, others to `/<file name>`.
+    let url: string | null = null;
+    let urlSpan = { start: nameStart, end: nameEnd };
+    if (wordAt(src, i, 'url')) {
+      i = skipTrivia(src, i + 3);
+      if (src[i] !== "'" && src[i] !== '"') this.fail('ROUTE_URL', 'the URL is a quoted string: `url \'/posts/:post_id\'`', i);
+      const urlEnd = skipString(src, i);
+      url = src.slice(i + 1, urlEnd - 1);
+      urlSpan = { start: i, end: urlEnd };
+      i = skipTrivia(src, urlEnd);
+    }
     // Optional `(params { … }, query { … })`.
     let params: UrlInput[] = [];
     let query: UrlInput[] = [];

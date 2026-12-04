@@ -1,4 +1,4 @@
-// Compiled from ../../../../examples/guard/guard/browse.gx by EmberScript. Do not edit.
+// Compiled from ../../routes/guard/browse.gx by EmberScript. Do not edit.
 import { cached, tracked } from '@glimmer/tracking';
 import { when as __when, promiseState as __promiseState, value as __value, settle as __settle, guessed as __guessed, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';
 import { service } from '@ember/service';

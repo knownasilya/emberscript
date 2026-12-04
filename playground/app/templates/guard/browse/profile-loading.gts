@@ -1,4 +1,4 @@
-// Compiled from ../../../../../examples/guard/guard/browse/profile.gx by EmberScript. Do not edit.
+// Compiled from ../../../routes/guard/browse/profile.gx by EmberScript. Do not edit.
 import Component from '@glimmer/component';
 
 import { findRecord, query } from '@warp-drive/utilities/json-api';

@@ -8,13 +8,13 @@ const route = (body: string, head = '', urlPart = "url '/users/:user_id'") =>
 const codes = (src: string) => compile(src).diagnostics.map((d) => d.code);
 
 describe('routes', () => {
-  const base = route(`  load {\n    user: User = findRecord('user', params.user_id)\n    team = findRecord('team', user.teamId)\n  }\n  defer {\n    posts = query('post', { author: user.id })\n  }`);
+  const base = route(`  load {\n    user: User = findRecord('user', params.user_id)\n    team: any = findRecord('team', user.teamId)\n  }\n  defer {\n    posts: any[] = query('post', { author: user.id })\n  }`);
 
   it('compiles a page, a route class, and a model type', () => {
     const r = compile(base);
     expect(r.diagnostics).toEqual([]);
     expect(r.code).toContain('export interface UserShowModel');
-    expect(r.code).toContain('posts: Promise<any>;');
+    expect(r.code).toContain('posts: Promise<any[]>;');
     expect(r.code).toContain('Args: { model: UserShowModel }');
     expect(r.files?.route).toContain('export default class UserShowRoute extends Route');
     expect(r.files?.controller).toBeUndefined();
@@ -23,8 +23,8 @@ describe('routes', () => {
   it('starts each entry once what it reads has arrived', () => {
     const route = compile(base).files!.route!;
     expect(route).toContain(`const user = plan.entry<User>("user", "load", [], async (_ctx) => findRecord('user', params.user_id)`);
-    expect(route).toContain(`const team = plan.entry("team", "load", [user], async (_ctx, user: User) =>`);
-    expect(route).toContain(`const posts = plan.entry("posts", "defer", [user]`);
+    expect(route).toContain(`const team = plan.entry<any>("team", "load", [user], async (_ctx, user: User) =>`);
+    expect(route).toContain(`const posts = plan.entry<any[]>("posts", "defer", [user]`);
     expect(route).toContain('return plan.settle({ user, team }, { posts }');
     // Types the class uses are copied in.
     expect(route).toContain('type User = { id: string; teamId: string }');
@@ -42,8 +42,8 @@ describe('routes', () => {
   });
 
   it('checks the order of entries', () => {
-    expect(codes(route(`  load {\n    team = findRecord('team', user.teamId)\n    user: User = findRecord('user', params.user_id)\n  }`))).toContain('LOAD_ORDER');
-    expect(codes(route(`  load {\n    user: User = findRecord('user', stats.id)\n  }\n  defer {\n    stats = findRecord('stats', params.user_id)\n  }`))).toContain('LOAD_READS_DEFER');
+    expect(codes(route(`  load {\n    team: any = findRecord('team', user.teamId)\n    user: User = findRecord('user', params.user_id)\n  }`))).toContain('LOAD_ORDER');
+    expect(codes(route(`  load {\n    user: User = findRecord('user', stats.id)\n  }\n  defer {\n    stats: any = findRecord('stats', params.user_id)\n  }`))).toContain('LOAD_READS_DEFER');
   });
 
   it('implies the request', () => {
@@ -51,13 +51,13 @@ describe('routes', () => {
   });
 
   it('turns cache words and catch into options', () => {
-    const r = compile(route(`  load {\n    user: User = fresh findRecord('user', params.user_id)\n    team = background findRecord('team', user.teamId) catch => null\n  }`));
+    const r = compile(route(`  load {\n    user: User = fresh findRecord('user', params.user_id)\n    team: any = background findRecord('team', user.teamId) catch => null\n  }`));
     expect(r.files!.route).toContain('{ kind: "request", cache: "fresh" }');
     expect(r.files!.route).toContain('{ kind: "request", cache: "background", fallback: (_error: any) => (null) }');
   });
 
   it('types and validates the URL', () => {
-    const r = compile(route(`  load {\n    user: User = findRecord('user', params.user_id)\n    posts = query('post', { page: query.page })\n  }`, '', `url '/users/:user_id' (query { tab: 'posts' | 'about' = 'posts', page: number = 1 })`));
+    const r = compile(route(`  load {\n    user: User = findRecord('user', params.user_id)\n    posts: any[] = query('post', { page: query.page })\n  }`, '', `url '/users/:user_id' (query { tab: 'posts' | 'about' = 'posts', page: number = 1 })`));
     expect(r.diagnostics).toEqual([]);
     const cls = r.files!.route!;
     // `query(…)` is the builder; `query.page` the URL's query.
@@ -111,18 +111,18 @@ describe('route values, parents and notFound', () => {
   });
 
   it('only reads ancestors', () => {
-    expect(child(`  load {\n    x = parent('guard.invites').x\n  }`).diagnostics.map((d) => d.code)).toEqual(['PARENT_NOT_ANCESTOR']);
-    expect(child(`  load {\n    x = parent('application').x\n  }`).diagnostics).toEqual([]);
+    expect(child(`  load {\n    x: any = parent('guard.invites').x\n  }`).diagnostics.map((d) => d.code)).toEqual(['PARENT_NOT_ANCESTOR']);
+    expect(child(`  load {\n    x: any = parent('application').x\n  }`).diagnostics).toEqual([]);
   });
 
   it('refuses I/O and cache words on values', () => {
-    const io = child(`  load {\n    x = fetch('/x')\n  }`).diagnostics.map((d) => d.code);
+    const io = child(`  load {\n    x: any = fetch('/x')\n  }`).diagnostics.map((d) => d.code);
     expect(io).toContain('LOAD_VALUE_IO');
-    expect(child(`  load {\n    x = fresh parent('guard').x\n  }`).diagnostics.map((d) => d.code)).toEqual(['LOAD_CACHE_ON_VALUE']);
+    expect(child(`  load {\n    x: any = fresh parent('guard').x\n  }`).diagnostics.map((d) => d.code)).toEqual(['LOAD_CACHE_ON_VALUE']);
   });
 
   it('does not ask for a signal when nothing awaited does I/O', () => {
-    expect(child(`  load {\n    x = await Promise.resolve(params.profile_id)\n  }`).diagnostics).toEqual([]);
+    expect(child(`  load {\n    x: string = await Promise.resolve(params.profile_id)\n  }`).diagnostics).toEqual([]);
   });
 });
 
@@ -162,5 +162,17 @@ describe('the route map', () => {
   it('records the URL in the route class', () => {
     const out = compile(`export default route A url '/a/:id' {\n  <template>x</template>\n}\n`);
     expect(out.files!.route).toContain('export const url = "/a/:id";');
+  });
+});
+
+describe('route decisions', () => {
+  it('requires types on entries', () => {
+    expect(codes(route(`  load {\n    user = findRecord('user', params.user_id)\n  }`))).toEqual(['LOAD_TYPE_REQUIRED']);
+  });
+
+  it('defaults the url', () => {
+    const src = `export default route A {\n  <template>x</template>\n}\n`;
+    expect(compile(src, { routeName: 'guard.invites' }).files!.route).toContain('export const url = "/invites";');
+    expect(compile(src, { routeName: 'guard.index' }).files!.route).toContain('export const url = "/";');
   });
 });

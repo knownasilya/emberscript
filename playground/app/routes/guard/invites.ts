@@ -1,4 +1,4 @@
-// Compiled from ../../../../examples/guard/guard/invites.gx by EmberScript. Do not edit.
+// Compiled from invites.gx by EmberScript. Do not edit.
 import Route from '@ember/routing/route';
 import { service } from '@ember/service';
 import type Transition from '@ember/routing/transition';

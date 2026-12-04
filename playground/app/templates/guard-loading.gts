@@ -1,4 +1,4 @@
-// Compiled from ../../../examples/guard/guard.gx by EmberScript. Do not edit.
+// Compiled from ../routes/guard.gx by EmberScript. Do not edit.
 import Component from '@glimmer/component';
 
 import { query } from '@warp-drive/utilities/json-api';

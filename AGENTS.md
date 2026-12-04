@@ -97,13 +97,18 @@ Glimmer with single braces and JavaScript expressions: `{expr}`, `{bind x}`, `{#
 
 ## Routes
 
-A `route` file is a route's page, data and URL in one place. Put it under a
-folder that's mirrored (or compiled) into `app/templates`; the route class,
-controller and substates are written to `app/routes`, `app/controllers` and
-`app/templates` for you, and the route map to `app/router.generated.ts`
-(called from `app/router.ts`). The `url` is the only place a URL is written:
-it's relative to the parent route, nesting comes from folders, and an
-index route's `url` is `'/'`. Don't add `route` files to `router.ts` by hand.
+A `route` file is a route's page, data and URL in one place. Route files
+live in `app/routes/**/*.gx` (mirrored to `app/templates` by the Vite
+plugin: `mirror: [{ from: 'app/routes', to: 'app/templates' }]`). Each one
+writes its page to `app/templates`, its route class next to it
+(`app/routes/x.ts`), its controller and substates, and the route map,
+`app/router.generated.ts`, which `app/router.ts` calls. Don't add `route`
+files to `router.ts` by hand.
+
+- The route's name is its path: `app/routes/guard/browse.gx` is `guard.browse`.
+- `url` is relative to the parent route, and optional: it defaults to `'/'`
+  for an index route and `'/<file name>'` otherwise.
+- Every `load` and `defer` entry has a type (`LOAD_TYPE_REQUIRED`).
 
 ```gx
 import { findRecord, query } from '@warp-drive/utilities/json-api'
@@ -131,4 +136,4 @@ export default route GuardBrowseProfile url '/profile/:profile_id' {
 - A line reads only lines above it; `load` can't read `defer`.
 - Every request is aborted when the user leaves first. Don't add your own
   `AbortController`.
-- See `examples/guard/` and `docs/routes.md`.
+- See `playground/app/routes/guard/` and `docs/routes.md`.

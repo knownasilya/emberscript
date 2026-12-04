@@ -1,4 +1,4 @@
-// Compiled from ../../../../../examples/guard/guard/browse/index.gx by EmberScript. Do not edit.
+// Compiled from ../../../routes/guard/browse/index.gx by EmberScript. Do not edit.
 import { cached } from '@glimmer/tracking';
 import Component from '@glimmer/component';
 

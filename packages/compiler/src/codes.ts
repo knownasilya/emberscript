@@ -211,6 +211,12 @@ export const CODES: Record<string, CodeInfo> = {
     bad: 'load { x = parent(name).x }',
     good: "load { x = parent('users.show').x }",
   },
+  LOAD_TYPE_REQUIRED: {
+    title: 'Load and defer entries have types',
+    why: 'A request\'s response isn\'t typed, so without an annotation the value is `any`, in the page and in every child route that reads it with `parent(…)`.',
+    bad: "load { user = findRecord('user', params.user_id) }",
+    good: "load { user: User = findRecord('user', params.user_id) }",
+  },
 };
 
 export function explain(code: string): string | null {

@@ -311,15 +311,17 @@ class ModuleGen {
           break;
         }
         case 'route': {
-          const params = resolveParams(item, this.report);
-          const modelType = `${item.name}Model`;
-          if (this.target === 'gts') body.push(modelInterface(item, modelType, params));
-          const page = routePage(item, modelType);
+          const last = this.routeName?.split('.').pop() ?? null;
+          const route = { ...item, url: item.url ?? (last == null || last === 'index' ? '/' : `/${last}`) };
+          const params = resolveParams(route, this.report);
+          const modelType = `${route.name}Model`;
+          if (this.target === 'gts') body.push(modelInterface(route, modelType, params));
+          const page = routePage(route, modelType);
           const cg = new ComponentGen(this, page, resolveModule);
           body.push(cg.run());
           bodyMaps.push(cg.lineMap);
-          if (item.isDefault) exports.push(`default:${item.name}`);
-          else if (item.exported) exports.push(item.name);
+          if (route.isDefault) exports.push(`default:${route.name}`);
+          else if (route.exported) exports.push(route.name);
           const imports = mod.items
             .filter((i): i is Extract<TopItem, { kind: 'import' }> => i.kind === 'import')
             .map((i) => ({ text: i.text, locals: i.names.map((n) => n.local) }));
@@ -327,18 +329,18 @@ class ModuleGen {
             .filter((i): i is Extract<TopItem, { kind: 'raw' }> => i.kind === 'raw')
             .map((i) => (typeof i.text === 'string' ? i.text : (i.text as { text: string }).text))
             .filter((t) => /^(?:export\s+)?(?:type|interface)\s/.test(t));
-          const rc = routeClass(item, params, resolveModule, this.report, imports, this.rebase, types, this.routeName);
+          const rc = routeClass(route, params, resolveModule, this.report, imports, this.rebase, types, this.routeName);
           this.routeFiles = { route: rc.route, ...(rc.controller ? { controller: rc.controller } : {}) };
-          const sub = (name: string, view: typeof item.view, args: ComponentItem['args'], members: ComponentItem['members']): ComponentItem => ({
-            kind: 'component', name, exported: true, isDefault: true, args, isResource: false, typeParams: null, members, view, span: item.span, nameSpan: item.nameSpan,
+          const sub = (name: string, view: typeof route.view, args: ComponentItem['args'], members: ComponentItem['members']): ComponentItem => ({
+            kind: 'component', name, exported: true, isDefault: true, args, isResource: false, typeParams: null, members, view, span: route.span, nameSpan: route.nameSpan,
           });
-          if (item.loadingView) this.substates.push(['loading', sub(`${item.name}Loading`, item.loadingView, [], [])]);
-          if (item.errorView) {
-            const p = item.errorView.param;
+          if (route.loadingView) this.substates.push(['loading', sub(`${route.name}Loading`, route.loadingView, [], [])]);
+          if (route.errorView) {
+            const p = route.errorView.param;
             this.substates.push([
               'error',
-              sub(`${item.name}Error`, item.errorView.nodes, [{ name: 'model', optional: false, type: 'Error & { status?: number }', default: null, span: item.nameSpan }], [
-                { kind: 'equation', name: p, type: 'Error & { status?: number }', expr: { text: '@model', start: item.nameSpan.start }, span: item.nameSpan, nameSpan: item.nameSpan } as Member,
+              sub(`${route.name}Error`, route.errorView.nodes, [{ name: 'model', optional: false, type: 'Error & { status?: number }', default: null, span: route.nameSpan }], [
+                { kind: 'equation', name: p, type: 'Error & { status?: number }', expr: { text: '@model', start: route.nameSpan.start }, span: route.nameSpan, nameSpan: route.nameSpan } as Member,
               ]),
             ]);
           }

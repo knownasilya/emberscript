@@ -1,4 +1,4 @@
-// Compiled from ../../../../examples/guard/guard/invites.gx by EmberScript. Do not edit.
+// Compiled from ../../routes/guard/invites.gx by EmberScript. Do not edit.
 import { cached } from '@glimmer/tracking';
 import { truthy } from '@emberscript/runtime';
 import Component from '@glimmer/component';

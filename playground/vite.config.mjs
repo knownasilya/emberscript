@@ -14,8 +14,9 @@ export default defineConfig({
     emberscript({
       mirror: [
         { from: '../examples/routing', to: 'app/templates' },
-        // Routes written in EmberScript (route class, page and substates).
-        { from: '../examples/guard', to: 'app/templates' },
+        // `route` files live in app/routes: each writes its page to
+        // app/templates, its class next to it, and the route map.
+        { from: 'app/routes', to: 'app/templates' },
         // The homepage, app/site/index.gx → app/templates/index.gts.
         { from: 'app/site', to: 'app/templates' },
       ],

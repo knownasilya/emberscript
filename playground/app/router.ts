@@ -16,7 +16,7 @@ Router.map(function () {
     this.route('posts');
     this.route('post', { path: '/posts/:post_id' });
   });
-  // `route` files (examples/guard/**/*.gx): their URLs, from router.generated.ts.
+  // `route` files (app/routes/**/*.gx): their URLs, from router.generated.ts.
   emberscriptRoutes.call(this);
   // Add route declarations here
 });

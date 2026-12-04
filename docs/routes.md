@@ -6,7 +6,7 @@ URL inputs, the data it loads, and its views. The route map is generated
 from each route file's `url` (see [The route map](#the-route-map)), so a
 URL is written in one place.
 
-A worked example lives in `examples/guard/`: four nested routes ported from
+A worked example lives in `playground/app/routes/guard/`: four nested routes ported from
 a real app's guardian dashboard, running in the playground at `/guard`.
 
 ## Goals
@@ -108,17 +108,20 @@ The order is enforced (`ROUTE_ORDER`), so every route reads the same way.
 
 ## The route map
 
-A route's name comes from its file's path, and its URL from its `url`:
+Route files live in `app/routes/**/*.gx`, next to the route classes they
+generate. A route's name comes from its file's path, and its URL from its
+`url`:
 
-| File (mirrored to `app/templates`) | Name | `url` |
+| File | Name | `url` |
 | --- | --- | --- |
-| `guard.gx` | `guard` | `'/guard'` |
-| `guard/index.gx` | `guard.index` | `'/'` |
-| `guard/browse.gx` | `guard.browse` | `'/browse/:child_id'` |
-| `guard/browse/profile.gx` | `guard.browse.profile` | `'/profile/:profile_id'` |
+| `app/routes/guard.gx` | `guard` | (default: `'/guard'`) |
+| `app/routes/guard/index.gx` | `guard.index` | (default: `'/'`) |
+| `app/routes/guard/browse.gx` | `guard.browse` | `'/browse/:child_id'` |
+| `app/routes/guard/browse/profile.gx` | `guard.browse.profile` | `'/profile/:profile_id'` |
 
 - **A `url` is relative to the parent route**, and nesting comes from the
-  folders. An index route's `url` is `'/'`.
+  folders. It's optional: an index route defaults to `'/'`, any other to
+  `'/<file name>'`.
 - **The compiler writes `app/router.generated.ts`** from every compiled
   route, whenever one changes. `app/router.ts` calls it, next to any
   routes that aren't `route` files:
@@ -256,7 +259,9 @@ defer {
 
 ### Entries
 
-Each line is `name[: Type] = [cache word] value [catch …]`:
+Each line is `name: Type = [cache word] value [catch …]`. The type is
+required (`LOAD_TYPE_REQUIRED`): responses aren't typed, and the type is
+what the page and child routes' `parent(…)` see.
 
 - **`value` is a request.** It's a WarpDrive request info, usually from a
   builder (`findRecord`, `query`, …), or an object literal. It's sent
@@ -424,7 +429,7 @@ after {
 ## What it compiles to
 
 `gx compile` and the Vite plugin's `mirror` put a route's files where Ember
-looks for them. `examples/guard/guard/browse.gx`, mirrored to
+looks for them. `app/routes/guard/browse.gx`, mirrored to
 `app/templates`, writes:
 
 | File | What |
@@ -496,6 +501,7 @@ lives in `@emberscript/runtime/routes`.
 | `PARAM_MISMATCH` | A declared param that isn't in the URL template, or disagrees with it about being optional |
 | `ROUTE_NAME`, `ROUTE_ARGS` | `navigate`, `urlFor` or `<LinkTo>` with an unknown route, missing or mistyped params, or unknown query parameters |
 | `PARENT_NOT_ANCESTOR` | `parent(name)` with a route that isn't an ancestor |
+| `LOAD_TYPE_REQUIRED` | A `load` or `defer` entry without a type |
 | `PARENT_NAME` | `parent(…)` without a string route name |
 | `LOAD_REQUEST_IMPLIED` | `request(…)` written out in `load`/`defer` |
 | `LOAD_VALUE_IO` | A value entry (no request, no `await`) does I/O |

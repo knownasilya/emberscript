@@ -4,7 +4,7 @@ import { setupApplicationTest } from 'ember-qunit';
 import { mock } from 'playground/lib/mock-api';
 import type RouterService from '@ember/routing/router-service';
 
-// The guard example (examples/guard): `route` files with load/defer,
+// The guard example (playground/app/routes/guard*.gx): `route` files with load/defer,
 // parent(), notFound() and abort signals.
 module('Acceptance | guard routes', function (hooks) {
   setupApplicationTest(hooks);

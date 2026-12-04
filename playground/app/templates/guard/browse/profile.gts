@@ -1,4 +1,4 @@
-// Compiled from ../../../../../examples/guard/guard/browse/profile.gx by EmberScript. Do not edit.
+// Compiled from ../../../routes/guard/browse/profile.gx by EmberScript. Do not edit.
 import { create as __create } from '@emberscript/runtime/warp-drive';
 import { cached, tracked } from '@glimmer/tracking';
 import { when as __when, promiseState as __promiseState, value as __value, settle as __settle, guessed as __guessed, action as __action, truthy, actionPending as __actionPending, actionFailure as __actionFailure, anyPending as __anyPending, firstError as __firstError } from '@emberscript/runtime';

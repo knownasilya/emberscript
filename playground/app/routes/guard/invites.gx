@@ -2,7 +2,7 @@
 import { query } from '@warp-drive/utilities/json-api'
 import type { Invite } from 'playground/lib/guard-types'
 
-export default route GuardInvites url '/invites' {
+export default route GuardInvites {
   load {
     invites: Invite[] = fresh query('invite', { invited_by: '1' })
   }

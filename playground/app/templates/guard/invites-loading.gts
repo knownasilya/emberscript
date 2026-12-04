@@ -1,4 +1,4 @@
-// Compiled from ../../../../examples/guard/guard/invites.gx by EmberScript. Do not edit.
+// Compiled from ../../routes/guard/invites.gx by EmberScript. Do not edit.
 import Component from '@glimmer/component';
 
 import { query } from '@warp-drive/utilities/json-api';

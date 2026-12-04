@@ -6,7 +6,7 @@ import { LinkTo } from '@ember/routing'
 import MockPanel from 'playground/components/mock-panel'
 import type { Profile } from 'playground/lib/guard-types'
 
-export default route Guard url '/guard' {
+export default route Guard {
   load {
     children: Profile[] = query('profile', { guardian: '1', kind: 'child' })
   }
