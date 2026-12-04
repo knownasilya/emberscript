@@ -330,6 +330,12 @@ request actor and the kept-values bookkeeping.
 | `EVENT_ARGS` | `send(…)` with arguments that don't match the transition |
 | `TRANSITION_TARGET` | A transition to an unknown state, or with the wrong parameters |
 
+## Live data
+
+A state can own live values and `listen` handlers (`docs/live.md`): they
+connect on entry and close on exit. A live value read from an earlier
+state keeps its last value and no longer updates.
+
 ## How it relates to the rest
 
 - **Routes:** a route is a machine whose states are its URLs, with `load`,

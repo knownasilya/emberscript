@@ -165,6 +165,12 @@ handlers.
   for asserting what the app sent and how often (one save, not two, after
   a double click).
 
+## Live connections
+
+`hold SOCKET url`, `hold SSE url` and `hold METHOD path as stream` give
+tests control of WebSockets, Server-Sent Events and streaming responses:
+open, push, drop, close, write and end. See `docs/live.md`.
+
 ## Time: `clock`
 
 `sleep`, `debounced`, actions with `restartable` delays, effects with

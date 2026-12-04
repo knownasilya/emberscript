@@ -352,6 +352,13 @@ routes:
 All the component checks (boundaries, writes, I/O in derivations) apply to
 routes unchanged.
 
+## Live data
+
+Streaming responses, Server-Sent Events and WebSockets are designed in
+`docs/live.md`. In a route, a live value or `listen` usually goes in
+`defer`. In `load`, it makes the page wait for its first value. Leaving
+the route closes the connection.
+
 ## Open questions
 
 1. **Child routes reading parent data.** In Ember this is `modelFor`. A
