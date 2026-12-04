@@ -425,6 +425,105 @@ routes:
 All the component checks (boundaries, writes, I/O in derivations) apply to
 routes unchanged.
 
+## A route with a flow
+
+A route loads what the URL names; a machine in it walks the user through
+steps, each with its own data. Here the route loads an order, and the
+machine is a return flow over it:
+
+```gx
+// app/routes-gx/orders/return.gx  →  /orders/:order_id/return
+export default route OrderReturn url '/orders/:order_id/return' {
+  load {
+    order: Order = findRecord('order', params.order_id, { include: ['items'] })
+  }
+  defer {
+    policy: ReturnPolicy = findRecord('return-policy', order.policyId)
+  }
+
+  machine flow {
+    state choosing {
+      source picked: string[] := []
+      on next -> reasons(picked)
+    }
+    state reasons(itemIds: string[]) {
+      load { options: ReturnReason[] = query('return-reason', { filter: { items: itemIds } }) }
+      source reason: string | null := null
+      on next -> refund
+      on back -> choosing
+    }
+    state refund {
+      load { methods: RefundMethod[] = query('refund-method', { filter: { order: order.id } }) }
+      defer { estimate: Money = findRecord('refund-estimate', `${order.id}:${reasons.itemIds.join(',')}`) }
+      on submit(method: RefundMethod) -> submitting(method)
+      on back -> reasons(reasons.itemIds)
+    }
+    state submitting(method: RefundMethod) {
+      load {
+        created: Return = createRecord('return', { order: order.id, items: reasons.itemIds, reason: reasons.reason, method: method.id })
+      }
+      then -> done(created)
+    }
+    state done(created: Return) { }
+  }
+
+  title = `Return items from order ${order.number}`
+
+  <template>
+    <h1>Return items</h1>
+    <p>Order {order.number} · {order.items.length} items</p>
+    {#await}
+      {#match flow}
+        {when choosing}
+          <ItemPicker @items={order.items} @selected={flow.picked} @onChange={(ids: string[]) => { flow.picked := ids }} />
+          {#await}<PolicyNote @policy={policy} />{else loading}{/await}
+          <Button @disabled={flow.picked.length === 0} @loading={flow.entering === 'reasons'} {on "click" () => flow.send('next')}>Next</Button>
+        {when reasons}
+          <ReasonPicker @options={flow.options} @selected={flow.reason} @onChange={(r: string) => { flow.reason := r }} />
+          <Button {on "click" () => flow.send('back')}>Back</Button>
+          <Button @disabled={!flow.reason} @loading={flow.entering === 'refund'} {on "click" () => flow.send('next')}>Next</Button>
+        {when refund}
+          {#if flow.failure}<Alert>{flow.failure.error.message}</Alert>{/if}
+          {#await}<p>You'll get back about {flow.estimate.formatted}.</p>{else loading}<p>Estimating…</p>{/await}
+          <RefundPicker @methods={flow.methods} @busy={flow.entering === 'submitting'} @onPick={(m: RefundMethod) => flow.send('submit', m)} />
+        {when submitting}
+        {when done}
+          <p>Return {flow.created.number} is booked. Print your label below.</p>
+      {/match}
+    {else loading}<p>Loading…</p>
+    {/await}
+  </template>
+
+  <template error as |e|>
+    {#if e.status === 404}<p>We couldn't find that order.</p>{else}<p>{e.message}</p>{/if}
+  </template>
+}
+```
+
+| Moment | Route | Machine | Screen |
+| --- | --- | --- | --- |
+| Open the URL | `order` requested; `policy` once `order` arrives | not started | previous page |
+| `order` arrives | arrived | starts in `choosing` (no `load`) | the item picker; the policy note fills in |
+| Next | | entering `reasons`; `options` requested | the picker, Next spinning |
+| `options` arrive | | in `reasons` | the reasons |
+| Next | | entering `refund`; `methods` and `estimate` requested | the reasons, Next spinning |
+| `methods` arrive | | in `refund` | the refund methods; "Estimating…" until `estimate` lands |
+| Pick a method | | entering `submitting`; the return is created | the refund view, busy |
+| Created | | `submitting` arrived, `then` → `done` | the confirmation |
+| Create fails | | stays in `refund`, `failure` set | the refund view, with the error |
+
+- **Route `load` values are plain in every state**: the route is entered
+  before the machine starts.
+- **Route `defer` values** need `{#await}` wherever they're read.
+- **A state's `load` decides when you arrive at that step**, and its
+  `defer` fills in after.
+- **Earlier steps' values follow the dominance rules**: `refund` reads
+  `reasons.itemIds` plainly, since `reasons` always comes first.
+- **Leaving the route destroys the machine**, aborting any step's
+  in-flight requests.
+- **No step has a URL**, so a refresh returns to `choosing`. Giving a step
+  a URL makes it subject to the linkability check (`docs/machines.md`).
+
 ## Routes as machine states
 
 A route is a machine state with a URL (see "URLs as states" in

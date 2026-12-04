@@ -14,8 +14,9 @@ machine's shape, so:
 - **Reading data that can't exist yet is a compile error.** You can't
   show a payment form without its payment methods, or a receipt before
   paying.
-- **Loading and cancellation follow the states.** Entering a state starts
-  its requests. Leaving it aborts them.
+- **Loading follows the states, with the same words as routes.** A state's
+  `load` is what it needs before you arrive. Its `defer` is what fills in
+  after. Leaving a state aborts its requests.
 - **Earlier data is readable at three levels:** guaranteed, possible, and
   "the state I came from", each with its own syntax.
 
@@ -38,21 +39,20 @@ export default component Checkout() {
 
     state applyingCoupon {
       source code := ''
-      on submit anytime -> validating(code)
-      on cancel anytime -> reviewing
+      on submit -> validating(code)
+      on cancel -> reviewing
     }
 
     state validating(code: string) {
       load { coupon: Coupon = findRecord('coupon', code) }
-      on accept -> choosing
-      on error -> applyingCoupon
+      then -> choosing                       // a valid coupon: move on
     }
 
     state choosing {
       load { methods: PaymentMethod[] = query('payment-method', {}) }
-      lastError = previous is paying ? previous.failure : null
+      defer { saved: Card[] = query('card', { filter: { owner: 'me' } }) }
       on pay(card: Card) -> paying(card)
-      on back anytime -> reviewing
+      on back -> reviewing
     }
 
     state paying(card: Card) {
@@ -63,8 +63,7 @@ export default component Checkout() {
           coupon: validating?.coupon.id,
         })
       }
-      on done -> confirmed
-      on error(failure: Error) -> choosing
+      then -> confirmed
     }
 
     state confirmed {
@@ -74,37 +73,53 @@ export default component Checkout() {
   }
 
   <template>
-    {#match checkout}
-      {when reviewing}
-        <CartView @cart={checkout.cart} />
-        <button {on "click" () => checkout.send('applyCoupon')}>Add a coupon</button>
-        <button {on "click" () => checkout.send('checkout')}>Check out</button>
-      {when applyingCoupon}
-        <input {bind checkout.code} />
-        <button {on "click" () => checkout.send('submit')}>Apply</button>
-      {when validating}
-        <p>Checking {checkout.code}…</p>
-      {when choosing}
-        {#if checkout.lastError}<Alert>{checkout.lastError.message}. Try another card.</Alert>{/if}
-        <PaymentForm @methods={checkout.methods} @onPay={(card: Card) => checkout.send('pay', card)} />
-      {when paying}
-        <p>Paying with •••• {checkout.card.last4}…</p>
-      {when confirmed}
-        <p>Paid {checkout.total} with •••• {checkout.last4}.</p>
-    {/match}
+    {#await}
+      {#match checkout}
+        {when reviewing}
+          <CartView @cart={checkout.cart} />
+          <button {on "click" () => checkout.send('applyCoupon')}>Add a coupon</button>
+          <Button @loading={checkout.entering === 'choosing'} {on "click" () => checkout.send('checkout')}>Check out</Button>
+        {when applyingCoupon}
+          {#if checkout.failure}<Alert>{checkout.failure.error.message}</Alert>{/if}
+          <input {bind checkout.code} />
+          <Button @loading={checkout.entering === 'validating'} {on "click" () => checkout.send('submit')}>Apply</Button>
+        {when validating}
+          {!-- Never shown: `then` moves on as soon as the coupon arrives. --}
+        {when choosing}
+          {#if checkout.failure}<Alert>{checkout.failure.error.message}. Try another card.</Alert>{/if}
+          <PaymentForm @methods={checkout.methods} @busy={checkout.entering === 'paying'}
+            @onPay={(card: Card) => checkout.send('pay', card)} />
+          {#await}<SavedCards @cards={checkout.saved} />{else loading}{/await}
+        {when paying}
+        {when confirmed}
+          <p>Paid {checkout.total} with •••• {checkout.last4}.</p>
+      {/match}
+    {else loading}
+      <p>Loading your cart…</p>
+    {else error as |e|}
+      <p>{e.message}</p>
+    {/await}
   </template>
 }
 ```
+
+What happens when the user pays:
+1. The user clicks Pay in `choosing`.
+2. The machine starts entering `paying`, and the payment is created. Meanwhile the screen stays on `choosing`, with the form busy (`entering === 'paying'`).
+3. The payment succeeds. `paying` is entered and its `then` moves straight on to `confirmed`.
+4. If the payment fails, the machine never leaves `choosing`, and `checkout.failure` holds the error, so the form shows it.
 
 ## Syntax
 
 ```gx
 machine name {
   state stateName(param: Type, …) {
-    load { value: Type = request, … }       // optional; same entry syntax as routes
+    load { value: Type = request, … }       // optional: needed before you arrive
+    defer { value: Type = request, … }      // optional: fills in after you arrive
     source s := …                            // optional; local to the state
     eq = …                                   // optional equations
-    on event(arg: Type) [anytime] -> target(args…)
+    on event(arg: Type) -> target(args…)
+    then -> target(args…)                    // optional: move on as soon as you arrive
   }
   …
 }
@@ -115,49 +130,85 @@ machine name {
 - **A state can take parameters**, passed by the transitions into it:
   `-> paying(card)`. Parameters are values of the state, like its loaded
   data.
-- **`load { … }` has the same entry syntax as a route's `load`**: a request
-  (builder or request info), or `await expr`, optional cache words after
-  `=`, `catch` at the end. Lines read only lines above them, and
-  independent requests are sent together.
+- **`load { … }` and `defer { … }` have the same entry syntax and rules as
+  a route's** (`docs/routes.md`): a request (builder or request info), or
+  `await expr`, optional cache words after `=`, `catch` at the end. Lines
+  read only lines above them, `defer` can read `load` but not the other way
+  round, and independent requests are sent together.
 - **Sources and equations inside a state belong to it.** They're created on
-  entry and dropped on exit, so a form's draft resets when you leave the
+  arrival and dropped on exit, so a form's draft resets when you leave the
   step.
 - **`on event(args) -> target(args)` declares a transition.** Event
-  arguments are typed. The target's parameters are passed by position. A
-  transition can also go to `target with failure(e)` to keep an error for
-  the next state (read through `previous`, below).
+  arguments are typed. The target's parameters are passed by position.
+- **`then -> target(args)`** is taken as soon as the state is arrived at.
+  It's for states that exist to do one thing and move on: a mutation (`paying`
+  creates a payment, then goes to `confirmed`), a lookup, or a decision
+  (`then -> isNew ? welcome : dashboard`). A state can have `then` and `on`
+  transitions both; `then` wins once arrival completes.
 - **`machine.send('event', …args)`** sends an event. The arguments are
   checked against the transition's declared types.
 - **States can nest** (`state paying { state authorising { … } state
   capturing { … } }`). Values of a parent state are available in all its
   children. Parallel states are out of scope for the first version.
 
-## Loading and lifetime
+## Entering a state: `load` and `defer`
 
-- **Entering a state starts its `load`**, with the same parallelism rules
-  as routes.
-- **Leaving a state aborts its in-flight requests**, through the actor's
-  abort signal.
+`load` and `defer` mean the same as in a route: **you arrive at a state
+once its `load` has loaded, and its `defer` fills in after.**
+
+### `load`: arriving waits for it
+
+- **Entering a state starts its `load`.** While it runs, the machine is
+  still in the state it was in, and the screen keeps showing that state,
+  as a route keeps the previous page up during a transition.
+- **`machine.entering`** is the state being entered, or `null`. It's typed
+  as the states the current one has transitions to, so the current view
+  can show progress: `@loading={checkout.entering === 'paying'}`.
+- **When `load` completes, you've arrived.** The state's values exist from
+  the first moment you're in it, so inside `{when state}` its `load` values
+  need no boundary.
+- **Events during an entry are handled by the state you're still in.** A
+  transition taken then cancels the entry and aborts its requests, like
+  clicking a second link mid-navigation. "Back" while the payment methods
+  load simply stays in, or returns to, `reviewing`. Nothing waits on a
+  state's data to be allowed to leave it.
+- **A state with no `load` is arrived at immediately.**
+
+### `defer`: arriving doesn't wait for it
+
+- **A state's `defer` requests are sent as you enter**, together with its
+  `load` requests where they don't depend on them, and **fill in after
+  you've arrived**.
+- **In the template, a deferred value needs `{#await}`**, as in routes.
+
+### When an entry fails
+
+- **If a state's `load` fails, you don't arrive.** The machine stays in the
+  state it was in, and **`machine.failure`** is `{ state, error }`: the
+  state that couldn't be entered, and why. It's cleared by the next
+  transition.
+- **The current state shows it**, as `checkout.failure` above. It can also
+  react: `on failed(paying) -> …` declares where to go instead.
+- **A deferred value that fails** shows its error where it's read, through
+  `{#await}`'s `{else error}`, as in routes. It doesn't affect where the
+  machine is.
+
+### The first state
+
+Before the initial state's `load` completes there's no state to show, so
+the machine itself is like a loaded value: **its `{#match}` must be inside
+`{#await}`** (`MACHINE_OUTSIDE_AWAIT`). `{else loading}` shows while the
+first state loads, and `{else error}` shows if it fails. The rule applies
+even when the first state has no `load` today, so adding one later doesn't
+break the template.
+
+### Lifetime
+
+- **Leaving a state aborts its in-flight requests**, through the request
+  actors' abort signal. A deferred request that a later state reads is the
+  exception: it keeps running, so its value can still arrive (below).
 - **Re-entering a state loads again.** WarpDrive's cache usually answers at
   once, and cache words (`background`, `fresh`) behave as in routes.
-- **A `load` that fails** sends the state's `error` event (with the error
-  as its argument) if it declares one. Otherwise the machine goes to a
-  generated `failed` state, matched in the template as
-  `{when failed as |e|}`.
-
-## Transitions wait for a state's data
-
-**A visit to a state counts only once its `load` completed.** Otherwise
-"this state happened" wouldn't mean "its data exists". So:
-
-- **A state's transitions wait for its `load` by default.** `pay` can't
-  fire before `methods` has loaded: sending it earlier is ignored, with a
-  development warning. That's what the UI should do anyway, since a form
-  needs its options before it can be submitted.
-- **`anytime` marks transitions that must work mid-load**, like back or
-  cancel: `on back anytime -> reviewing`. Leaving through one aborts the
-  state's requests, and the visit doesn't count as completed.
-- **A state with no `load` is complete on entry.**
 
 ## Reading earlier states' data
 
@@ -178,8 +229,9 @@ state confirmed {
 }
 ```
 
-The checker computes this from the transition graph. A path that leaves
-`D` through an `anytime` transition doesn't count as completing `D`.
+The checker computes this from the transition graph. Because you only
+arrive at a state once its `load` has loaded, "the state happened" and
+"its `load` values exist" are the same thing.
 
 ### 2. Might have completed: `?.`
 
@@ -204,18 +256,18 @@ state confirmed {
 
 `previous` is the state the machine just left. Its type is the set of
 states with a transition into the current one, narrowed with `is` or
-`{#match}`. When narrowed, that state's values, parameters and kept
-failure are available:
+`{#match}`. When narrowed, that state's values and parameters are
+available:
 
 ```gx
 state choosing {
-  lastError = previous is paying ? previous.failure : null
+  note = previous is validating ? `Coupon ${previous.code} applied` : null
 }
 ```
 
 ```gx
 {#match checkout.previous}
-  {when paying}<Alert>Payment failed: {checkout.previous.failure.message}</Alert>
+  {when validating}<p>Coupon {checkout.previous.coupon.code} applied.</p>
   {when reviewing}
 {/match}
 ```
@@ -223,9 +275,20 @@ state choosing {
 - **On the first state, `previous` is `null`.**
 - **Matching a state with no transition into the current one** is an
   error (`PREVIOUS_CASE`).
-- **`previous` holds the state as it was when left**, even if that visit
-  didn't complete (it was left through `anytime`). Its loaded values are
-  then typed as possibly missing.
+- **`previous` is a state you arrived at**, so its `load` values are
+  present. (An entry that failed or was cancelled isn't a visit: it's
+  `machine.failure`, or nothing.)
+
+### Deferred values of earlier states
+
+A state's `defer` values may not have arrived before you left it. So from
+any later state they're **read with `?.`**, typed `T | undefined`, even
+when the state always happened: `choosing?.saved`. Plain access is an error
+(`STATE_DEFER_PLAIN`).
+
+A deferred request that a later state reads **keeps running after you
+leave** its state, so its value can still arrive and update the reader.
+Deferred requests nothing reads later are aborted on exit.
 
 ### Revisits and loops
 
@@ -260,28 +323,46 @@ and the user pays again, `paying.card` is the second card.
   type error.
 - **Reading a state's value outside a `{when}` for it** (or for a state it
   dominates) is an error (`STATE_VALUE_OUTSIDE`).
-- **`machine.state`** is the current state's name. `machine.can('event')`
-  says whether an event would be taken now, which is false while the
-  current state's `load` is running, unless the transition is `anytime`.
+- **`machine.state`** is the current state's name. `machine.entering` is
+  the state being entered, or `null`. `machine.failure` is the last failed
+  entry, or `null`. `machine.can('event')` says whether the current state
+  takes that event.
+- **The `{#match}` goes inside `{#await}`**, for the first state (above).
+- **A state's `defer` values need `{#await}`** inside its `{when}`.
 
 ## Testing
 
 From `docs/testing.md`, plus:
 
 ```gx
-test 'a failed payment returns to choosing, with the reason' {
+test 'a failed payment stays on choosing, with the reason' {
   given GET '/carts/current' => aCart({ total: 40 })
   given GET '/payment-methods' => [aCard('4242')]
+  given GET '/cards' => []
   const pay = hold POST '/payments'
 
   const flow = mount(Checkout)
   await flow.checkout.send('checkout')
   await flow.checkout.send('pay', aCard('4242'))
-  expect(flow.checkout.state).toBe('paying')
+  expect(flow.checkout.state).toBe('choosing')
+  expect(flow.checkout.entering).toBe('paying')
 
   pay.fail(402, 'Card declined')
   expect(flow.checkout.state).toBe('choosing')
-  expect(flow.checkout.lastError?.message).toBe('Card declined')
+  expect(flow.checkout.entering).toBe(null)
+  expect(flow.checkout.failure?.error.message).toBe('Card declined')
+}
+
+test 'a successful payment moves on to confirmed' {
+  given GET '/carts/current' => aCart({ total: 40 })
+  given GET '/payment-methods' => [aCard('4242')]
+  given GET '/cards' => []
+  given POST '/payments' => aReceipt()
+
+  const flow = mount(Checkout)
+  await flow.checkout.send('checkout')
+  await flow.checkout.send('pay', aCard('4242'))
+  expect(flow.checkout.state).toBe('confirmed')
 }
 
 test 'which earlier data each state can read' {
@@ -299,11 +380,18 @@ the guarantees a flow relies on are tested properties.
 An XState v6 machine, plus generated accessors:
 
 - **Each state** becomes an XState state, with the same nesting.
-- **`load`** becomes invoked request actors, which XState stops (and so
-  aborts) when the state is exited. Its result is written to the
-  generated context on completion.
-- **Transitions that wait for `load`** get a guard that checks the state's
-  load has completed. `anytime` transitions don't.
+- **Entering a state with `load`** goes through a generated `entering`
+  sub-state of the state being left: it invokes the target's request
+  actors, and on completion moves to the target. The source state's events
+  stay active during it, and taking one exits the `entering` sub-state,
+  which aborts the requests. `machine.state` reports the source state
+  until arrival.
+- **`defer`** becomes request actors invoked on arrival (sent on entry, so
+  they run in parallel with `load`). Those read by later states are owned
+  by the machine rather than the state, so leaving doesn't stop them.
+- **`then`** becomes an eventless (`always`) transition on the target.
+- **A failed entry** returns from the `entering` sub-state to the source
+  state, setting `failure` in the context.
 - **State parameters, state-local sources and loaded values** live in a
   generated context keyed by state. Values read later are copied into a
   `kept` record when their state completes, and the rest are dropped on
@@ -329,6 +417,9 @@ request actor and the kept-values bookkeeping.
 | `STATE_DEAD_END` (warning) | A non-final state with no transitions out |
 | `EVENT_ARGS` | `send(…)` with arguments that don't match the transition |
 | `TRANSITION_TARGET` | A transition to an unknown state, or with the wrong parameters |
+| `STATE_DEFER_PLAIN` | An earlier state's `defer` value read without `?.` |
+| `MACHINE_OUTSIDE_AWAIT` | A machine's `{#match}` not inside `{#await}` |
+| `THEN_AND_EVENT_SAME` (warning) | A state whose `then` makes its `on` transitions unreachable |
 | `STATE_NOT_LINKABLE` | A URL state reads, plainly, a value that only exists if you came through an earlier state |
 | `URL_PARAM_LOST` (warning) | A state parameter that isn't in the state's URL, so it doesn't survive a refresh or a link |
 
@@ -426,6 +517,12 @@ its template is rendered for that route. States without URLs live between
 routes, in the machine. URLs, links, transitions and Ember's tooling stay
 Ember's own. Replacing the router could come later, if the model holds up.
 
+## A route with a flow
+
+`docs/routes.md` has a complete example of a route whose page is a machine
+("A route with a flow"): the route's `load`/`defer` load the order, and the
+machine's states load each step's data.
+
 ## How it relates to the rest
 
 - **Routes:** a route is a state with a URL (above). `route Name url '…'`
@@ -444,10 +541,10 @@ Ember's own. Replacing the router could come later, if the model holds up.
    child components would mean typing a machine and its states as values.
    The first version keeps machines inside the component that declares
    them.
-3. **Sending before `load` completes.** Ignoring the event with a
-   development warning is the safest default. The alternative is queueing
-   it until the load completes, which is friendlier for impatient users and
-   harder to reason about.
+3. **Arriving at once for slow steps.** Some steps would rather show
+   themselves immediately with a skeleton. Today that's done by moving the
+   step's data to `defer`. A per-transition override (`-> choosing eager`)
+   may be worth it if `defer` turns out to be awkward for this.
 4. **Keeping values across the whole flow.** If a value is read only by
    `previous`, it's kept for one transition. If it's read by a dominated
    state, it's kept until the machine leaves the part of the graph that
