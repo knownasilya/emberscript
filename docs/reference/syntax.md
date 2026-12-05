@@ -109,8 +109,8 @@ The view is Glimmer with single braces, and the expressions in it are JavaScript
 | `{#each-in obj as \|k v\|}` | an object's entries |
 | `{#let a as \|x\|}` | a local name |
 | `{#await} … {else loading} … {else error as \|e\|} … {/await}` | loading and error boundaries |
-| `{#loading} … {else} … {/loading}` | a loading boundary alone |
-| `{#errored} … {else as \|e\|} … {/errored}` | an error boundary alone |
+| `{#await} … {else loading} … {/await}` | failures are handled further out |
+| `{#await} … {else error as \|e\|} … {/await}` | nothing is shown while loading |
 | `{#match x}{when "a", "b"} … {when "c"} … {else} … {/match}` | a view per case; without `{else}`, Glint checks every case is covered |
 | `{bind x}` in a tag | two-way binding for inputs, checkboxes, radios, numbers, `<select>`, `<textarea>` |
 | `{yield}`, `{yield v to="name"}` | blocks |

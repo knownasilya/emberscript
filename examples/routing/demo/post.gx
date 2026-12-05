@@ -19,25 +19,23 @@ export default component PostPage(@model: { post_id: string }) {
   }
 
   <template>
-    {#errored}
-      {#loading}
-        <article>
-          <h2>{post.title}</h2>
-          <p class="byline">by {author.name} · post {position + 1} of {posts.length}</p>
-          <p>{post.body}</p>
-        </article>
-        <footer>
-          <LinkTo @route="demo.posts">← All posts</LinkTo>
-          <button {on "click" () => readNext()}>Next: {next.title} →</button>
-        </footer>
-        {#if failure(readNext)}<p class="error">{failure(readNext)?.message}</p>{/if}
-      {else}
-        <p>Loading post {@model.post_id}…</p>
-      {/loading}
-    {else as |e|}
+    {#await}
+      <article>
+        <h2>{post.title}</h2>
+        <p class="byline">by {author.name} · post {position + 1} of {posts.length}</p>
+        <p>{post.body}</p>
+      </article>
+      <footer>
+        <LinkTo @route="demo.posts">← All posts</LinkTo>
+        <button {on "click" () => readNext()}>Next: {next.title} →</button>
+      </footer>
+      {#if failure(readNext)}<p class="error">{failure(readNext)?.message}</p>{/if}
+    {else loading}
+      <p>Loading post {@model.post_id}…</p>
+    {else error as |e|}
       <p class="error">{e.message}</p>
       <LinkTo @route="demo.posts">Back to the list</LinkTo>
-    {/errored}
+    {/await}
     <style>
       .byline { color: #77716a; font-size: 13px; }
       footer { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; }

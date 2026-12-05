@@ -13,15 +13,13 @@ export default component PluginDemo(@greeting: string) {
     <div class="plugin-demo">
       <p>{@greeting} Clicked {clicks} times.</p>
       <button {on "click" () => { clicks := clicks + 1 }}>Click</button>
-      {#errored}
-        {#loading}
-          <p class="people">{users.map((u) => u.name).join(', ')}</p>
-        {else}
-          <p>Loading people…</p>
-        {/loading}
-      {else as |e|}
+      {#await}
+        <p class="people">{users.map((u) => u.name).join(', ')}</p>
+      {else loading}
+        <p>Loading people…</p>
+      {else error as |e|}
         <p>{e.message}</p>
-      {/errored}
+      {/await}
     </div>
     <style>
       .plugin-demo { border: 1px dashed #e04e39; border-radius: 8px; padding: 10px 14px; }

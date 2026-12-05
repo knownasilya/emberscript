@@ -19,27 +19,25 @@ export default component Profile() {
           <button class={id === userId ? 'active' : ''} {on "click" () => { userId := id }}>User {id}</button>
         {/each}
       </nav>
-      {#errored}
-        {#loading}
-          <h2>{user.name}</h2>
-          <p class="muted">{user.email} · {user.role}</p>
-          <h3>Posts ({postCount})</h3>
-          {#each posts key="id" as |post|}
-            <article>
-              <h4>{post.title}</h4>
-              <p>{post.body}</p>
-            </article>
-          {else}
-            <p class="muted">No posts yet.</p>
-          {/each}
-          <button {on "click" () => refresh(posts)}>Reload posts</button>
+      {#await}
+        <h2>{user.name}</h2>
+        <p class="muted">{user.email} · {user.role}</p>
+        <h3>Posts ({postCount})</h3>
+        {#each posts key="id" as |post|}
+          <article>
+            <h4>{post.title}</h4>
+            <p>{post.body}</p>
+          </article>
         {else}
-          <p class="muted">Loading user {userId}…</p>
-        {/loading}
-      {else as |e|}
+          <p class="muted">No posts yet.</p>
+        {/each}
+        <button {on "click" () => refresh(posts)}>Reload posts</button>
+      {else loading}
+        <p class="muted">Loading user {userId}…</p>
+      {else error as |e|}
         <p class="error">{e.message}</p>
         <button {on "click" () => refresh(user)}>Try again</button>
-      {/errored}
+      {/await}
     </main>
   </template>
 }

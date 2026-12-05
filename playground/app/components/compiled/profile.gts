@@ -93,24 +93,22 @@ export default class Profile extends Component<ProfileSignature> {
       {{#if this.__error7}}{{#let this.__error7 as |e|}}
         <p class="error">{{e.message}}</p>
         <button {{on "click" this.__e6}}>Try again</button>
-      {{/let}}{{else}}
-        {{#if this.__pending5}}
-          <p class="muted">Loading user {{this.userId}}…</p>
+      {{/let}}{{else}}{{#if this.__pending5}}
+        <p class="muted">Loading user {{this.userId}}…</p>
+      {{else}}
+        <h2>{{this.user.name}}</h2>
+        <p class="muted">{{this.user.email}} · {{this.user.role}}</p>
+        <h3>Posts ({{this.postCount}})</h3>
+        {{#each this.posts key="id" as |post|}}
+          <article>
+            <h4>{{post.title}}</h4>
+            <p>{{post.body}}</p>
+          </article>
         {{else}}
-          <h2>{{this.user.name}}</h2>
-          <p class="muted">{{this.user.email}} · {{this.user.role}}</p>
-          <h3>Posts ({{this.postCount}})</h3>
-          {{#each this.posts key="id" as |post|}}
-            <article>
-              <h4>{{post.title}}</h4>
-              <p>{{post.body}}</p>
-            </article>
-          {{else}}
-            <p class="muted">No posts yet.</p>
-          {{/each}}
-          <button {{on "click" this.__e4}}>Reload posts</button>
-        {{/if}}
-      {{/if}}
+          <p class="muted">No posts yet.</p>
+        {{/each}}
+        <button {{on "click" this.__e4}}>Reload posts</button>
+      {{/if}}{{/if}}
     </main>
   </template>
 }

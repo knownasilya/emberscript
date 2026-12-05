@@ -17,7 +17,7 @@ A `.gx` component compiles to an ordinary Glimmer component in a `.gts` file: tr
 | `<style>` | `<style scoped>` (ember-scoped-css) |
 | `x := v` | `this.x = v` |
 | `@a` | `this.args.a` in code, `@a` in the template |
-| `loading` / `errored` | `{{#if}}` over getters combining the request states read inside the boundary |
+| `{#await}` (`{else loading}`, `{else error}`) | `{{#if}}` over getters combining the request states read inside the boundary |
 | complex template expressions | Generated getters (`__e1`), or helpers taking the block's locals (`(this.__e2 todo)`) |
 
 For example, [`examples/counter.gx`](../../examples/counter.gx) compiles to:

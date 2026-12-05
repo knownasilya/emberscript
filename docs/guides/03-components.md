@@ -71,13 +71,11 @@ The view is a Glimmer template inside `<template>…</template>`, written with s
 | `{#if a} … {else if b} … {else} … {/if}` | `{{#if}}`, with JavaScript truthiness (`[]` is truthy). Write `{#if list.length}`, or `{#if nonEmpty(x)}` for Glimmer's (an empty array is false) |
 | `{#unless a} … {/unless}` | `{{#if}}` on `!a` |
 | `{#each list key="id" as \|item index\|} … {else} … {/each}` | `{{#each}}` |
-| `{#loading} … {else} … {/loading}` | `{{#if pending}} fallback {{else}} … {{/if}}` |
-| `{#errored} … {else as \|e\|} … {/errored}` | `{{#if error}}{{#let error as \|e\|}} fallback {{/let}}{{else}} … {{/if}}` |
 | `{yield}` / `{yield to="icon"}` | `{{yield}}` / `{{yield to="icon"}}` |
 | `<Card as \|c\|>`, `<:icon>…</:icon>` | block parameters and named blocks, as in Glimmer |
 | `<Button {on "click" f}>` | modifiers on a component apply to its `...attributes` element |
 | `{bind x}` in a tag | `value={{x}}` + `{{on "input" …}}`; `checked` + `change` for checkboxes and radios (`value="a"` picks the radio's value); `valueAsNumber` for number and range inputs; a modifier for `<select>` |
-| `{#await} … {else loading} … {else error as \|e\|} … {/await}` | `{#loading}` inside `{#errored}` |
+| `{#await} … {else loading} … {else error as \|e\|} … {/await}` | `{{#if error}}{{#let error as \|e\|}} … {{/let}}{{else if pending}} … {{else}} … {{/if}}` |
 | `{#match x}{when "a", "b"} … {when "c"} … {else} … {/match}` | `{{#if}}`/`{{else if}}` on `x === …`; without `{else}`, a type check that every case of `x`'s type is covered |
 | `{!-- comment --}` | (removed) |
 | `\{` | a literal `{` |

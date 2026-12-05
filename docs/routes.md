@@ -425,8 +425,7 @@ after {
   equations, actions and `defer` lines they need no boundary and no
   checks. They're guaranteed loaded.
 - **`defer` values work like `x = await …` values in components:**
-  - In the template, a read must be inside `{#await}` (or
-    `{#loading}`/`{#errored}`).
+  - In the template, a read must be inside `{#await}`.
   - An equation that reads one is deferred too.
   - An action that reads one waits for it before its body runs.
 - **`title = …`** sets the page title. It may read `load` values (no

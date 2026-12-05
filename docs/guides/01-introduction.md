@@ -7,7 +7,7 @@ In Ember you already work with signals. `@tracked` fields are sources, getters (
 - **No side effects while rendering.** Loading and saving happen in actions, or in requests the template reads.
 - **Handle async in the template.** Anything that reads loading data has to account for both the pending and the failed state.
 
-EmberScript makes these rules part of the language. **Sources** are written with `:=`, only in actions and event handlers. **Equations** (`x = …`) are always true, and the compiler refuses to write them. **Async data** is declared with `x = await request(…)`. The checker then follows every read of `x`, including reads through equations that depend on it, and requires each to sit under a `loading` boundary and an `errored` boundary (or a `catch`).
+EmberScript makes these rules part of the language. **Sources** are written with `:=`, only in actions and event handlers. **Equations** (`x = …`) are always true, and the compiler refuses to write them. **Async data** is declared with `x = await request(…)`. The checker then follows every read of `x`, including reads through equations that depend on it, and requires each to sit inside an `{#await}` block that handles loading and failure (or the failure to be handled by a `catch`).
 
 The output is plain Ember, with no new runtime model. A source becomes a `@tracked` field, an equation becomes a `@cached` getter, an `await` becomes a WarpDrive request with `getRequestState`, and the view becomes a `<template>`. You can read the output, commit it, and mix compiled components with hand-written ones.
 

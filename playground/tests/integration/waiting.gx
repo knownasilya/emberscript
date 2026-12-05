@@ -17,11 +17,11 @@ export default component Waiting() {
   }
 
   <template>
-    {#loading}
+    {#await}
       <p data-test-greeting>{greeting}</p>
-    {else}
+    {else loading}
       <p data-test-greeting>loading</p>
-    {/loading}
+    {/await}
     <p data-test-status>{status}</p>
     <p data-test-shown>{shown}</p>
     <input {bind query} />

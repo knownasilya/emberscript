@@ -10,22 +10,20 @@ export default component Posts() {
 
   <template>
     <h2>Posts</h2>
-    {#errored}
-      {#loading}
-        <ul class="posts">
-          {#each posts key="id" as |post|}
-            <li>
-              <LinkTo @route="demo.post" @model={post.id}>{post.title}</LinkTo>
-              <code>{urlFor('demo.post', post.id)}</code>
-            </li>
-          {/each}
-        </ul>
-      {else}
-        <p>Loading posts…</p>
-      {/loading}
-    {else as |e|}
+    {#await}
+      <ul class="posts">
+        {#each posts key="id" as |post|}
+          <li>
+            <LinkTo @route="demo.post" @model={post.id}>{post.title}</LinkTo>
+            <code>{urlFor('demo.post', post.id)}</code>
+          </li>
+        {/each}
+      </ul>
+    {else loading}
+      <p>Loading posts…</p>
+    {else error as |e|}
       <p class="error">{e.message}</p>
-    {/errored}
+    {/await}
     <style>
       .posts { padding-left: 18px; }
       .posts li { margin: 6px 0; }

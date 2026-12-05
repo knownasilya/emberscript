@@ -34,7 +34,7 @@ const highlight = HighlightStyle.define([
 
 /** Colours the parts of `.gx` that the JavaScript grammar doesn't know about. */
 const gxKeywords = new MatchDecorator({
-  regexp: /\b(component|source|action|effect|guess|fn)\b(?=\s+[@\w(])|:=|\{[#/]?(?:if|unless|each|loading|errored)\b|\{else(?: if| as)?\b|\{yield\}|\{on\b|\{\/(?:if|unless|each|loading|errored)\}|(?<=[{\s(])@\w+/g,
+  regexp: /\b(component|source|action|effect|guess|fn)\b(?=\s+[@\w(])|:=|\{[#/]?(?:if|unless|each|await|match|let)\b|\{else(?: if| as| loading| error)?\b|\{when\b|\{yield\}|\{on\b|\{\/(?:if|unless|each|await|match|let)\}|(?<=[{\s(])@\w+/g,
   decoration: (m) => Decoration.mark({ class: m[0].startsWith('@') ? 'cm-gx-arg' : 'cm-gx-keyword' }),
 });
 

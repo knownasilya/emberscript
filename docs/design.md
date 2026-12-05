@@ -55,8 +55,9 @@ For each read in the view, the checker computes two sets of async roots:
 
 The view is lowered bottom-up. Each subtree reports the roots it reads that no boundary inside it covers:
 
-- A `loading` boundary covers the pending roots of its body. It compiles to `{{#if this.__pendingN}}fallback{{else}}body{{/if}}`, where `__pendingN` is true if any of those requests is pending.
-- An `errored` boundary covers the error roots of its body, the same way, and binds the first error to its fallback parameter.
+- An `{#await}` block is two boundaries: a loading boundary (its `{else loading}`, empty if left out) inside an error boundary (its `{else error}`, only when given).
+- A loading boundary covers the pending roots of its body. It compiles to `{{#if this.__pendingN}}fallback{{else}}body{{/if}}`, where `__pendingN` is true if any of those requests is pending.
+- An error boundary covers the error roots of its body, the same way, and binds the first error to its fallback parameter.
 - A fallback is not covered by its own boundary. A read in a loading fallback still needs an outer `loading`.
 - Whatever reaches the component root uncovered is an error: `ASYNC_OUTSIDE_LOADING_BOUNDARY` or `UNHANDLED_FAILURE`, reported at the first read.
 
@@ -123,7 +124,7 @@ The view lowers to a strict-mode Glimmer template:
 - **Other expressions** become generated members:
   - A getter (`get __e1() { … }`) when the expression uses no block locals.
   - An arrow field when the expression is itself a function, such as an event handler.
-  - A helper that takes the locals (`__e2 = (todo) => …`, invoked as `(this.__e2 todo)`) when it uses `{#each}` or `{#errored}` locals.
+  - A helper that takes the locals (`__e2 = (todo) => …`, invoked as `(this.__e2 todo)`) when it uses `{#each}` or `{else error as |e|}` locals.
 - **`if` conditions** go through `truthy` (or `!!` in a getter), so that `[]` is truthy as in JavaScript. In `{{#if}}`, Glimmer treats an empty array as false. When the condition's declared type can't be an array (an argument typed `Church | null`, say), it is passed to `{{#if}}` directly, so Glint narrows it inside the block.
 
 ## Targets

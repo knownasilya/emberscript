@@ -3,7 +3,7 @@
  *
  * Compiled components are plain Glimmer components; these helpers cover the
  * few things Ember doesn't ship as one-liners: turning an `await` equation
- * into a reactive async state, combining states for `loading` / `errored`
+ * into a reactive async state, combining states for `{#await}` boundaries
  * boundaries, effects, and the `save` / `create` / `destroy` mutations.
  */
 import { getOwner, setOwner } from '@ember/owner';

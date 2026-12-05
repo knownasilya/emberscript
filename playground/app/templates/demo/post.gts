@@ -118,22 +118,20 @@ export default class PostPage extends Component<PostPageSignature> {
     {{#if this.__error6}}{{#let this.__error6 as |e|}}
       <p class="error">{{e.message}}</p>
       <LinkTo @route="demo.posts">Back to the list</LinkTo>
-    {{/let}}{{else}}
-      {{#if this.__pending5}}
-        <p>Loading post {{@model.post_id}}…</p>
-      {{else}}
-        <article>
-          <h2>{{this.post.title}}</h2>
-          <p class="byline">by {{this.author.name}} · post {{this.__e1}} of {{this.posts.length}}</p>
-          <p>{{this.post.body}}</p>
-        </article>
-        <footer>
-          <LinkTo @route="demo.posts">← All posts</LinkTo>
-          <button {{on "click" this.__e2}}>Next: {{this.next.title}} →</button>
-        </footer>
-        {{#if this.__e3}}<p class="error">{{this.__e4}}</p>{{/if}}
-      {{/if}}
-    {{/if}}
+    {{/let}}{{else}}{{#if this.__pending5}}
+      <p>Loading post {{@model.post_id}}…</p>
+    {{else}}
+      <article>
+        <h2>{{this.post.title}}</h2>
+        <p class="byline">by {{this.author.name}} · post {{this.__e1}} of {{this.posts.length}}</p>
+        <p>{{this.post.body}}</p>
+      </article>
+      <footer>
+        <LinkTo @route="demo.posts">← All posts</LinkTo>
+        <button {{on "click" this.__e2}}>Next: {{this.next.title}} →</button>
+      </footer>
+      {{#if this.__e3}}<p class="error">{{this.__e4}}</p>{{/if}}
+    {{/if}}{{/if}}
     <style scoped>
       .byline { color: #77716a; font-size: 13px; }
       footer { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; }

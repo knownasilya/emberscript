@@ -102,8 +102,8 @@ describe('parsing', () => {
         `  source xs := [1]\n<ul>{#if xs.length > 1}<li>many</li>{else if xs.length}<li>one</li>{else}<li>none</li>{/if}` +
           `{#unless xs}<li>no list</li>{/unless}` +
           `{#each xs key="id" as |x i|}<li>{i}: {x}</li>{else}<li>empty</li>{/each}` +
-          `{#loading}<p>ok</p>{else}<p>…</p>{/loading}` +
-          `{#errored}<p>ok</p>{else as |err|}<p>{err.message}</p>{/errored}{yield}{!-- a comment --}</ul>`,
+          `{#await}<p>ok</p>{else loading}<p>…</p>{/await}` +
+          `{#await}<p>ok</p>{else error as |err|}<p>{err.message}</p>{/await}{yield}{!-- a comment --}</ul>`,
       ),
     );
     const c = mod.items[0];
@@ -197,8 +197,8 @@ describe('checks', () => {
     });
 
     it('accepts a read inside both boundaries, in either order', () => {
-      expect(codes(comp(`${load}{#errored}{#loading}<p>{user.name}</p>{else}<p>…</p>{/loading}{else as |e|}<p>{e.message}</p>{/errored}`, head))).toEqual([]);
-      expect(codes(comp(`${load}{#loading}{#errored}<p>{user.name}</p>{else}<p>x</p>{/errored}{/loading}`, head))).toEqual([]);
+      expect(codes(comp(`${load}{#await}<p>{user.name}</p>{else loading}<p>…</p>{else error as |e|}<p>{e.message}</p>{/await}`, head))).toEqual([]);
+      expect(codes(comp(`${load}{#await}{#await}<p>{user.name}</p>{else error}<p>x</p>{/await}{else loading}…{/await}`, head))).toEqual([]);
     });
 
     it('follows equations that depend on async values', () => {
@@ -215,13 +215,13 @@ describe('checks', () => {
     });
 
     it('does not let a fallback cover itself', () => {
-      expect(codes(comp(`${load}{#errored}<p />{else}<p>{user.name}</p>{/errored}`, head))).toContain('UNHANDLED_FAILURE');
+      expect(codes(comp(`${load}{#await}<p />{else error}<p>{user.name}</p>{/await}`, head))).toContain('UNHANDLED_FAILURE');
     });
 
     it('waits for upstream async values before starting a dependent request', () => {
       const code = gts(
         comp(
-          `${load}  posts = await request(query("post", { author: user.id }))\n{#errored}{#loading}<p>{posts.length}</p>{/loading}{/errored}`,
+          `${load}  posts = await request(query("post", { author: user.id }))\n{#await}<p>{posts.length}</p>{else error}{/await}`,
           head.replace('findRecord', 'findRecord, query'),
         ),
       );
@@ -421,7 +421,7 @@ describe('services, linked sources, debouncing, forms and named blocks', () => {
 
   it('treats service calls as I/O except as an awaited value', () => {
     expect(codes(comp('  service trpc: any\n  x = trpc.load()\n<p>{x}</p>'))).toContain('IO_IN_DERIVATION');
-    const code = gts(comp('  service trpc: any\n  x = await trpc.load(@id) catch => null\n{#loading}<p>{x}</p>{/loading}'));
+    const code = gts(comp('  service trpc: any\n  x = await trpc.load(@id) catch => null\n{#await}<p>{x}</p>{/await}'));
     expect(code).toContain('(this.__x_v, this.trpc.load(this.args.id))');
   });
 
@@ -588,13 +588,22 @@ describe('bind, await, match and affects', () => {
     expect(codes(app('  source x := ""', '<input value="a" {bind x} />'))).toContain('BIND_CONFLICT');
     expect(codes(app('  source x := ""', '<input type="radio" {bind x} />'))).toContain('BIND_RADIO');
   });
-  it('{#await} is {#loading} inside {#errored}', () => {
+  it('{#await} is a loading boundary inside an error boundary', () => {
     const src = app('  u = await fetch("/u")', '{#await}<p>{u.status}</p>{else loading}<p>…</p>{else error as |e|}<p>{e.message}</p>{/await}');
     expect(codes(src)).toEqual([]);
     const out = gts(src);
     expect(out).toMatch(/\{\{#if this\.__error\d+\}\}\{\{#let this\.__error\d+ as \|e\|\}\}<p>\{\{e\.message\}\}<\/p>\{\{\/let\}\}\{\{else\}\}\{\{#if this\.__pending\d+\}\}<p>…<\/p>\{\{else\}\}/);
     // Without {else error}, failures still need handling.
     expect(codes(app('  u = await fetch("/u")', '{#await}<p>{u.status}</p>{/await}'))).toContain('UNHANDLED_FAILURE');
+  });
+  it('{#loading} and {#errored} are removed, and gx fix rewrites them', () => {
+    const old = app('  u = await fetch("/u")', '\n{#errored}\n  {#loading}\n    <p>{u.status}</p>\n  {else}\n    <p>…</p>\n  {/loading}\n{else as |e|}\n  <p>{e.message}</p>\n{/errored}');
+    expect(codes(old)).toEqual(['BLOCK_REMOVED']);
+    const fixed = fixAll(old).source;
+    expect(codes(fixed)).toEqual([]);
+    expect(fixed).toContain('{#await}\n  <p>{u.status}</p>\n{else loading}\n  <p>…</p>\n{else error as |e|}\n  <p>{e.message}</p>\n{/await}');
+    // Alone, each becomes an {#await} with the one fallback.
+    expect(fixAll(app('  u = await fetch("/u") catch => null', '{#loading}<p>{u}</p>{else}…{/loading}')).source).toContain('{#await}<p>{u}</p>{else loading}…{/await}');
   });
   it('{#match} lowers to if/else-if and checks exhaustiveness', () => {
     const out = gts(app('  source s: S := "a"', '{#match s}{when "a"}A{when "b"}B{/match}'));

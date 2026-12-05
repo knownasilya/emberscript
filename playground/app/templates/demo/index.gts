@@ -59,8 +59,7 @@ export default class Home extends Component<HomeSignature> {
     <h2>Welcome</h2>
     <p>Each page here is a route template written in EmberScript.</p>
 
-      
-        <button {{on "click" this.__e1}}>Read the latest post</button>
-        {{#if this.__e2}}<p class="error">{{this.__e3}}</p>{{/if}}
+      <button {{on "click" this.__e1}}>Read the latest post</button>
+      {{#if this.__e2}}<p class="error">{{this.__e3}}</p>{{/if}}
   </template>
 }

@@ -55,20 +55,18 @@ export default class Posts extends Component<PostsSignature> {
     <h2>Posts</h2>
     {{#if this.__error3}}{{#let this.__error3 as |e|}}
       <p class="error">{{e.message}}</p>
-    {{/let}}{{else}}
-      {{#if this.__pending2}}
-        <p>Loading posts…</p>
-      {{else}}
-        <ul class="posts">
-          {{#each this.posts key="id" as |post|}}
-            <li>
-              <LinkTo @route="demo.post" @model={{post.id}}>{{post.title}}</LinkTo>
-              <code>{{this.__e1 post}}</code>
-            </li>
-          {{/each}}
-        </ul>
-      {{/if}}
-    {{/if}}
+    {{/let}}{{else}}{{#if this.__pending2}}
+      <p>Loading posts…</p>
+    {{else}}
+      <ul class="posts">
+        {{#each this.posts key="id" as |post|}}
+          <li>
+            <LinkTo @route="demo.post" @model={{post.id}}>{{post.title}}</LinkTo>
+            <code>{{this.__e1 post}}</code>
+          </li>
+        {{/each}}
+      </ul>
+    {{/if}}{{/if}}
     <style scoped>
       .posts { padding-left: 18px; }
       .posts li { margin: 6px 0; }

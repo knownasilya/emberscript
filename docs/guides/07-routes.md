@@ -320,18 +320,16 @@ export default component PostPage(@model: { post_id: string }) {
   }
 
   <template>
-    {#errored}
-      {#loading}
-        <h2>{post.title}</h2>
-        <LinkTo @route="posts">All posts</LinkTo>
-        <a href={urlFor('posts.show', post.id)}>Permalink</a>
-        <button {on "click" () => edit()}>Edit</button>
-      {else}
-        <p>Loading…</p>
-      {/loading}
-    {else as |e|}
+    {#await}
+      <h2>{post.title}</h2>
+      <LinkTo @route="posts">All posts</LinkTo>
+      <a href={urlFor('posts.show', post.id)}>Permalink</a>
+      <button {on "click" () => edit()}>Edit</button>
+    {else loading}
+      <p>Loading…</p>
+    {else error as |e|}
       <p>{e.message}</p>
-    {/errored}
+    {/await}
   </template>
 }
 ```

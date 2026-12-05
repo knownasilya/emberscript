@@ -56,16 +56,16 @@ export const CODES: Record<string, CodeInfo> = {
     good: 'user = await trpc.getUser(@id)\nname = user.name',
   },
   ASYNC_OUTSIDE_LOADING_BOUNDARY: {
-    title: 'Loading data needs a {#loading} block',
+    title: 'Loading data needs an {#await} block',
     why: 'On first render the value is not there yet. Reading it unguarded shows `undefined` or crashes.',
     bad: '<h2>{user.name}</h2>',
     good: '{#await}\n  <h2>{user.name}</h2>\n{else loading}\n  <p>Loading…</p>\n{else error as |e|}\n  <p>{e.message}</p>\n{/await}',
   },
   UNHANDLED_FAILURE: {
-    title: 'Data that can fail needs an {#errored} block or a catch',
+    title: 'Data that can fail needs an {else error} or a catch',
     why: 'Requests fail. Without a place to show the failure the page silently stays empty.',
-    bad: '{#loading}<h2>{user.name}</h2>{/loading}',
-    good: '{#errored}\n  {#loading}<h2>{user.name}</h2>{/loading}\n{else as |e|}\n  <p>{e.message}</p>\n{/errored}\n// or: user = await trpc.getUser(@id) catch => null',
+    bad: '{#await}<h2>{user.name}</h2>{else loading}<p>Loading…</p>{/await}',
+    good: '{#await}\n  <h2>{user.name}</h2>\n{else loading}\n  <p>Loading…</p>\n{else error as |e|}\n  <p>{e.message}</p>\n{/await}\n// or: user = await trpc.getUser(@id) catch => null',
   },
   CYCLE: {
     title: 'An equation depends on itself',
@@ -216,6 +216,12 @@ export const CODES: Record<string, CodeInfo> = {
     why: 'A request\'s response isn\'t typed, so without an annotation the value is `any`, in the page and in every child route that reads it with `parent(…)`.',
     bad: "load { user = findRecord('user', params.user_id) }",
     good: "load { user: User = findRecord('user', params.user_id) }",
+  },
+  BLOCK_REMOVED: {
+    title: '`{#loading}` and `{#errored}` are written `{#await}`',
+    why: 'They did the same as `{#await}` with one fallback. One block, with each fallback named (`{else loading}`, `{else error as |e|}`), is one thing to learn and read. `gx fix` rewrites them.',
+    bad: '{#errored}{#loading}<p>{user.name}</p>{else}<p>Loading…</p>{/loading}{else as |e|}<p>{e.message}</p>{/errored}',
+    good: '{#await}<p>{user.name}</p>{else loading}<p>Loading…</p>{else error as |e|}<p>{e.message}</p>{/await}',
   },
   ROUTE_NAME: {
     title: 'Navigation names a route that exists',

@@ -1055,7 +1055,7 @@ class Parser {
           if (ctl.kind === 'when') this.fail('BLOCK_SYNTAX', '`{when}` belongs to `{#match}`', ctl.end);
           if (ctl.section) this.fail('BLOCK_SYNTAX', `\`{else ${ctl.section}}\` belongs to \`{#await}\``, ctl.end);
           if (cond === null) this.fail('BLOCK_SYNTAX', `expected \`{/${kw}}\` after \`{else}\``, ctl.end);
-          if (ctl.param) this.fail('BLOCK_SYNTAX', '`{else as |…|}` belongs to `{#errored}`', ctl.end);
+          if (ctl.param) this.fail('BLOCK_SYNTAX', '`{else as |…|}` belongs to `{#await}`: `{else error as |e|}`', ctl.end);
           cond = ctl.cond;
           negate = false;
           s = this.section(ctl.end);
@@ -1090,32 +1090,19 @@ class Parser {
         };
       }
       case 'loading':
-      case 'errored': {
-        if (header.text) this.fail('BLOCK_SYNTAX', `\`{#${kw}}\` takes no arguments`, header.start, header.start + header.text.length);
-        const body = this.section(headerEnd);
-        let fallback: MarkupNode[] = [];
-        let param = 'error';
-        let ctl = body.ctl;
-        if (ctl.kind === 'else') {
-          if (ctl.cond) this.fail('BLOCK_SYNTAX', `\`{#${kw}}\` takes \`{else}\`, not \`{else if}\``, ctl.end);
-          if (ctl.param) {
-            if (kw === 'loading') this.fail('BLOCK_SYNTAX', '`{#loading}` takes a plain `{else}`', ctl.end);
-            param = ctl.param;
-          }
-          const fb = this.section(ctl.end);
-          fallback = fb.nodes;
-          ctl = fb.ctl;
-        }
-        const end = this.expectClose(ctl, kw, ctl.end - 1);
-        const node: MarkupNode =
+      case 'errored':
+        // Removed: `{#await}` says the same thing, with each fallback named.
+        this.fail(
+          'BLOCK_REMOVED',
           kw === 'loading'
-            ? { kind: 'loading', body: body.nodes, fallback, span: { start, end } }
-            : { kind: 'errored', param, body: body.nodes, fallback, span: { start, end } };
-        return { node, end };
-      }
+            ? '`{#loading} … {else} … {/loading}` is now `{#await} … {else loading} … {/await}`'
+            : '`{#errored} … {else as |e|} … {/errored}` is now `{#await} … {else error as |e|} … {/await}`',
+          hash - 1,
+          hash + 1 + kw.length,
+        );
       case 'await': {
         // {#await} body {else loading} … {else error as |e|} … {/await}:
-        // {#loading} inside {#errored}, in one block.
+        // a loading boundary inside an error boundary, in one block.
         if (header.text) this.fail('BLOCK_SYNTAX', '`{#await}` takes no arguments: it covers the loaded values its body reads', header.start, header.start + header.text.length);
         const body = this.section(headerEnd);
         let ctl = body.ctl;
@@ -1139,7 +1126,7 @@ class Parser {
         const end = this.expectClose(ctl, 'await', ctl.end - 1);
         const inner: MarkupNode = { kind: 'loading', body: body.nodes, fallback: loading, span: { start, end } };
         // Without `{else error}` failures still have to be handled somewhere
-        // (an outer {#errored}, or `catch`), so only wrap when it's given.
+        // (an outer `{else error}`, or `catch`), so only wrap when it's given.
         const node: MarkupNode = error ? { kind: 'errored', param: error.param, body: [inner], fallback: error.nodes, span: { start, end } } : inner;
         return { node, end };
       }
@@ -1213,7 +1200,7 @@ class Parser {
         return { node: { kind: 'inElement', target: header, body: body.nodes, span: { start, end } }, end };
       }
       default:
-        this.fail('UNKNOWN_BLOCK', `unknown block \`{#${kw}}\`: blocks are #if, #unless, #match, #each, #each-in, #let, #in-element, #await, #loading and #errored (use \`{{#${kw} …}}\` for any other Glimmer block)`, hash, hash + 1 + kw.length);
+        this.fail('UNKNOWN_BLOCK', `unknown block \`{#${kw}}\`: blocks are #if, #unless, #match, #each, #each-in, #let, #in-element and #await (use \`{{#${kw} …}}\` for any other Glimmer block)`, hash, hash + 1 + kw.length);
     }
   }
 

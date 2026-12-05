@@ -15,15 +15,13 @@ export default component Home() {
   <template>
     <h2>Welcome</h2>
     <p>Each page here is a route template written in EmberScript.</p>
-    {#errored}
-      {#loading}
-        <button {on "click" () => readLatest()}>Read the latest post</button>
-        {#if failure(readLatest)}<p class="error">{failure(readLatest)?.message}</p>{/if}
-      {else}
-        <p>…</p>
-      {/loading}
-    {else as |e|}
+    {#await}
+      <button {on "click" () => readLatest()}>Read the latest post</button>
+      {#if failure(readLatest)}<p class="error">{failure(readLatest)?.message}</p>{/if}
+    {else loading}
+      <p>…</p>
+    {else error as |e|}
       <p class="error">{e.message}</p>
-    {/errored}
+    {/await}
   </template>
 }

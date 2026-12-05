@@ -59,7 +59,7 @@ Members come before the `<template>`, which is last.
 - **Arguments are read-only.** Call a callback argument, or use `source x = @x` for a local copy that follows it. `source x := @x` copies once and goes stale (`ARG_COPY`).
 - **I/O only in actions, handlers, effects, or as the whole right side of `x = await …`.** No service calls, `fetch` or timers in equations or the template.
 - **`await` is the whole right-hand side.** `user = await …` then `name = user.name`.
-- **Loaded data needs boundaries.** Wrap reads of an `await` value in `{#await} … {else loading} … {else error as |e|} … {/await}` (or `{#loading}`/`{#errored}` separately); `catch => fallback` on the `await` removes the need for the error part.
+- **Loaded data needs boundaries.** Wrap reads of an `await` value in `{#await} … {else loading} … {else error as |e|} … {/await}` (each fallback is optional, but someone above must handle it); `catch => fallback` on the `await` removes the need for the error part.
 - **Events use `{on "click" f}`**, never `onClick=`.
 - **Show failures.** An action that awaits needs `catch (e) { … }` or a `failure(action)` read in the template.
 - **Forms:** `{on "submit" save}` passes `FormData` and prevents the default; give the action `drop`.

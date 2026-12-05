@@ -13,7 +13,7 @@ export type BindingKind =
   | 'raw' // a member of a `class { … }` block
   | 'cell' // a module-level source, shared by the module's components
   | 'arg' // a component argument, `@name` (resolved by its `@`-prefixed name)
-  | 'local' // a markup block local (`for` item/index, `errored` param)
+  | 'local' // a markup block local (`each` item/index, `{else error as |e|}` param)
   | 'module' // a pure module-level value: pure import, fn, const, component
   | 'module-io' // an import not marked pure
   | 'type' // a type-only import

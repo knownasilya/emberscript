@@ -384,7 +384,7 @@ The words used in the docs, the diagnostics, the code and the tests:
 | **Source** | State, written with `:=` |
 | **Equation** | A derived value, recomputed when what it reads changes |
 | **Loaded value** | `x = await …`, with loading and error states |
-| **Boundary** | `{#await}`, `{#loading}`, `{#errored}`: where those states are handled |
+| **Boundary** | `{#await}`: where loading and failure are handled |
 | **Action** | Code that writes, awaits and calls I/O; a transaction |
 | **Guess** | An optimistic write, undone if its action fails |
 | **Effect** | Code run after render when listed values change |
