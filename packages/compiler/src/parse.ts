@@ -1089,17 +1089,6 @@ class Parser {
           end,
         };
       }
-      case 'loading':
-      case 'errored':
-        // Removed: `{#await}` says the same thing, with each fallback named.
-        this.fail(
-          'BLOCK_REMOVED',
-          kw === 'loading'
-            ? '`{#loading} … {else} … {/loading}` is now `{#await} … {else loading} … {/await}`'
-            : '`{#errored} … {else as |e|} … {/errored}` is now `{#await} … {else error as |e|} … {/await}`',
-          hash - 1,
-          hash + 1 + kw.length,
-        );
       case 'await': {
         // {#await} body {else loading} … {else error as |e|} … {/await}:
         // a loading boundary inside an error boundary, in one block.

@@ -596,15 +596,6 @@ describe('bind, await, match and affects', () => {
     // Without {else error}, failures still need handling.
     expect(codes(app('  u = await fetch("/u")', '{#await}<p>{u.status}</p>{/await}'))).toContain('UNHANDLED_FAILURE');
   });
-  it('{#loading} and {#errored} are removed, and gx fix rewrites them', () => {
-    const old = app('  u = await fetch("/u")', '\n{#errored}\n  {#loading}\n    <p>{u.status}</p>\n  {else}\n    <p>…</p>\n  {/loading}\n{else as |e|}\n  <p>{e.message}</p>\n{/errored}');
-    expect(codes(old)).toEqual(['BLOCK_REMOVED']);
-    const fixed = fixAll(old).source;
-    expect(codes(fixed)).toEqual([]);
-    expect(fixed).toContain('{#await}\n  <p>{u.status}</p>\n{else loading}\n  <p>…</p>\n{else error as |e|}\n  <p>{e.message}</p>\n{/await}');
-    // Alone, each becomes an {#await} with the one fallback.
-    expect(fixAll(app('  u = await fetch("/u") catch => null', '{#loading}<p>{u}</p>{else}…{/loading}')).source).toContain('{#await}<p>{u}</p>{else loading}…{/await}');
-  });
   it('{#match} lowers to if/else-if and checks exhaustiveness', () => {
     const out = gts(app('  source s: S := "a"', '{#match s}{when "a"}A{when "b"}B{/match}'));
     expect(out).toContain('{{#if this.__e');

@@ -217,12 +217,6 @@ export const CODES: Record<string, CodeInfo> = {
     bad: "load { user = findRecord('user', params.user_id) }",
     good: "load { user: User = findRecord('user', params.user_id) }",
   },
-  BLOCK_REMOVED: {
-    title: '`{#loading}` and `{#errored}` are written `{#await}`',
-    why: 'They did the same as `{#await}` with one fallback. One block, with each fallback named (`{else loading}`, `{else error as |e|}`), is one thing to learn and read. `gx fix` rewrites them.',
-    bad: '{#errored}{#loading}<p>{user.name}</p>{else}<p>Loading…</p>{/loading}{else as |e|}<p>{e.message}</p>{/errored}',
-    good: '{#await}<p>{user.name}</p>{else loading}<p>Loading…</p>{else error as |e|}<p>{e.message}</p>{/await}',
-  },
   ROUTE_NAME: {
     title: 'Navigation names a route that exists',
     why: 'A route name is a string, so a typo only shows up when someone clicks the link. Names are checked against the app\'s `route` files.',

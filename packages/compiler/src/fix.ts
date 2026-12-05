@@ -52,73 +52,9 @@ export function fixFor(source: string, d: Diagnostic): Fix | null {
       const event = m[1].toLowerCase();
       return { title: `Use \`{on "${event}" …}\``, edits: [{ start: d.start, end: d.end, text: `{on "${event}" ${m[2].trim()}}` }] };
     }
-    case 'BLOCK_REMOVED':
-      return awaitBlocks(source);
     default:
       return null;
   }
-}
-
-/**
- * Every `{#loading}` and `{#errored}` in the file as `{#await}`: the parser
- * stops at the first, so the fix does them all at once. The usual pair,
- * `{#errored}{#loading}…{/loading}{else as |e|}…{/errored}`, becomes one
- * `{#await}` with both fallbacks.
- */
-function awaitBlocks(source: string): Fix | null {
-  interface Tok { start: number; end: number }
-  interface Block { kw: string; open: Tok; elses: Tok[]; close: Tok | null; children: Block[] }
-  const root: Block = { kw: '', open: { start: 0, end: 0 }, elses: [], close: null, children: [] };
-  const stack: Block[] = [root];
-  for (const m of source.matchAll(/\{(#|\/)([\w-]+)[^}]*\}|\{else\b[^}]*\}/g)) {
-    const tok = { start: m.index!, end: m.index! + m[0].length };
-    const top = stack[stack.length - 1]!;
-    if (m[1] === '#') {
-      const b: Block = { kw: m[2]!, open: tok, elses: [], close: null, children: [] };
-      top.children.push(b);
-      stack.push(b);
-    } else if (m[1] === '/') {
-      if (stack.length > 1) stack.pop()!.close = tok;
-    } else top.elses.push(tok);
-  }
-  const edits: Edit[] = [];
-  const blank = (a: number, b: number) => /^\s*$/.test(source.slice(a, b));
-  const lineStart = (i: number) => source.lastIndexOf('\n', i - 1) + 1;
-  const indentOf = (i: number) => /^[ \t]*/.exec(source.slice(lineStart(i)))![0];
-  const elseRest = (t: Tok) => source.slice(t.start + 5, t.end - 1).trim();
-  const errorElse = (t: Tok) => `{else error${elseRest(t) ? ` ${elseRest(t)}` : ''}}`;
-  const visit = (b: Block) => {
-    const only = b.children.length === 1 ? b.children[0]! : null;
-    const merge =
-      b.kw === 'errored' && only?.kw === 'loading' && only.close && b.close &&
-      blank(b.open.end, only.open.start) && blank(only.close.end, (b.elses[0] ?? b.close).start);
-    if (merge) {
-      const l = only!;
-      // `{#errored}` and `{/loading}` go; the loading block moves out a level.
-      edits.push({ start: b.open.start, end: l.open.start, text: '' });
-      edits.push({ start: l.open.start, end: l.open.end, text: '{#await}' });
-      for (const e of l.elses) edits.push({ start: e.start, end: e.end, text: '{else loading}' });
-      edits.push({ start: l.close!.start, end: (b.elses[0] ?? b.close!).start, text: '' });
-      for (const e of b.elses) edits.push({ start: e.start, end: e.end, text: errorElse(e) });
-      edits.push({ start: b.close!.start, end: b.close!.end, text: '{/await}' });
-      const extra = indentOf(l.open.start).slice(indentOf(b.open.start).length);
-      if (extra) {
-        for (let i = source.indexOf('\n', l.open.end); i !== -1 && i < l.close!.start; i = source.indexOf('\n', i + 1)) {
-          if (source.startsWith(extra, i + 1)) edits.push({ start: i + 1, end: i + 1 + extra.length, text: '' });
-        }
-      }
-      l.children.forEach(visit);
-      return;
-    }
-    if (b.kw === 'loading' || b.kw === 'errored') {
-      edits.push({ start: b.open.start, end: b.open.end, text: '{#await}' });
-      for (const e of b.elses) edits.push({ start: e.start, end: e.end, text: b.kw === 'loading' ? '{else loading}' : errorElse(e) });
-      if (b.close) edits.push({ start: b.close.start, end: b.close.end, text: '{/await}' });
-    }
-    b.children.forEach(visit);
-  };
-  root.children.forEach(visit);
-  return edits.length ? { title: 'Use `{#await}`', edits: edits.sort((a, c) => a.start - c.start) } : null;
 }
 
 /** `x += 1` → `x := x + 1`, `x++` → `x := x + 1`, `x = v` → `x := v`. */
