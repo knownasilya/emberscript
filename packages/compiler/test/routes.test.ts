@@ -248,3 +248,14 @@ describe('typed navigation', () => {
     expect(code).toContain("import type { Params as __a_b_P, Query as __a_b_Q } from './routes/a/b';");
   });
 });
+
+describe('trailing comments', () => {
+  it("don't swallow the code an expression is wrapped in", () => {
+    const src = `export source hour12 := false   // shared\nexport default component A() {\n  source n := 1 // a count\n  <template>{hour12} {n}</template>\n}\n`;
+    for (const target of ['gts', 'runtime'] as const) {
+      const out = compile(src, { target });
+      expect(out.diagnostics).toEqual([]);
+      expect(out.code).toMatch(/__cell\(false\s+\/\/ shared\n\);/);
+    }
+  });
+});

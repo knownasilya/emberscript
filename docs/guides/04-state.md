@@ -58,6 +58,17 @@ component CityTime(@city: string, @zone: string) {
   time = use(Clock, { locale: 'en-GB', zone: @zone })
   <template><li>{@city} {time}</li></template>
 }
+
+export default component WorldClock() {
+  <template>
+    <label><input type="checkbox" {bind hour12} /> 12-hour</label>
+    <ul>
+      <CityTime @city="London" @zone="Europe/London" />
+      <CityTime @city="New York" @zone="America/New_York" />
+      <CityTime @city="Tokyo" @zone="Asia/Tokyo" />
+    </ul>
+  </template>
+}
 ```
 
 - **Lifetime.** The resource is created the first time the component reads it and destroyed with the component, so its effects' cleanups run then: remove a `CityTime` and its timer stops.

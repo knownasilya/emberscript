@@ -59,6 +59,19 @@ export const IO_GLOBALS = new Set(['fetch', 'alert', 'confirm', 'prompt', 'setTi
 export type Resolver = (name: string) => Binding | undefined;
 export type Report = (code: string, message: string, start: number, end: number) => void;
 
+/** Whether the last line of `code` ends inside a `//` comment. */
+function endsInLineComment(code: string): boolean {
+  const mask = codeMask(code);
+  const lastLine = code.lastIndexOf('\n') + 1;
+  for (let k = code.length - 2; k >= lastLine; k--) {
+    if (code[k] === '/' && code[k + 1] === '/' && !mask[k]) {
+      // A comment if the characters before it on this line are code or blank.
+      return k === lastLine || mask[k - 1] || /\s/.test(code[k - 1]);
+    }
+  }
+  return false;
+}
+
 export interface WalkOptions {
   /** `expr`: a single expression. `block`: a `{ … }` statement block. */
   mode: 'expr' | 'block';
@@ -816,5 +829,8 @@ export function walk(src: Src, opts: WalkOptions): WalkResult {
   result.ok = true;
   result.ast = ast;
   result.code = applyEdits(text, edits);
+  // `x := false   // a note`: a trailing line comment would swallow whatever
+  // the code is wrapped in (`cell(false // a note)`), so end its line.
+  if (endsInLineComment(result.code)) result.code += '\n';
   return result;
 }

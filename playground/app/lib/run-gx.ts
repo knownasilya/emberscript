@@ -15,6 +15,7 @@ import * as emberscriptWarpDrive from '@emberscript/runtime/warp-drive';
 import * as xstate from 'xstate';
 import * as jsonApi from '@warp-drive/utilities/json-api';
 import * as reactive from '@warp-drive/core/reactive';
+import { PLAYGROUND_MODULES } from 'playground/lib/share';
 
 const MODULES: Record<string, unknown> = {
   '@glimmer/component': { default: Component },
@@ -30,7 +31,7 @@ const MODULES: Record<string, unknown> = {
   '@warp-drive/core/reactive': reactive,
 };
 
-export const AVAILABLE_MODULES = Object.keys(MODULES).filter((m) => !m.startsWith('@emberscript') && !m.includes('template-compiler'));
+export const AVAILABLE_MODULES = PLAYGROUND_MODULES;
 
 export interface RunResult {
   diagnostics: Diagnostic[];
@@ -39,6 +40,8 @@ export interface RunResult {
   component: unknown;
   error: string | null;
 }
+
+const isComponent = (v: unknown): boolean => typeof v === 'function' && v.prototype instanceof Component;
 
 export function runGx(source: string): RunResult {
   const gts = compile(source, { target: 'gts', filename: 'playground.gx' });
@@ -55,14 +58,22 @@ export function runGx(source: string): RunResult {
     if (name in MODULES) return MODULES[name];
     throw new Error(`The playground can't import \`${name}\`. Available modules: ${AVAILABLE_MODULES.join(', ')}`);
   };
+  // The components the file declares, exported or not: a guide's snippet
+  // often exports a resource and leaves the component that uses it local.
+  const names = [...source.matchAll(/^\s*(?:export\s+(?:default\s+)?)?component\s+([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]);
+  const collect = names.length ? `\n__exports.__components = [${names.map((n) => `typeof ${n} === 'undefined' ? null : ${n}`).join(', ')}];` : '';
   try {
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
-    new Function('__require', '__exports', rt.code)(require, exports);
+    new Function('__require', '__exports', rt.code + collect)(require, exports);
   } catch (e) {
     result.error = e instanceof Error ? e.message : String(e);
     return result;
   }
-  result.component = exports.default ?? Object.values(exports).find((v) => typeof v === 'function') ?? null;
-  if (!result.component) result.error = 'Nothing to render: add `export default component App() { … }`';
+  // Render the default export if it's a component, else the last component
+  // in the file. A resource or a source isn't something to render.
+  const declared = ((exports.__components as unknown[] | undefined) ?? []).filter(isComponent);
+  delete exports.__components;
+  result.component = (isComponent(exports.default) ? exports.default : declared.at(-1)) ?? null;
+  if (!result.component) result.error = 'Nothing to render: add a component, e.g. `export default component App() { … }`';
   return result;
 }

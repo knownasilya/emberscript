@@ -22,7 +22,7 @@ Expressions are TypeScript, but they can't use `this`, classes or assignment ope
 
 ## Component members
 
-```gx
+```gx sketch
 export default component Name<T>(@required: string, @optional?: number, @withDefault: Size = 'md') {
   …members…
   <template>…</template>

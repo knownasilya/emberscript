@@ -9,7 +9,7 @@ import type Token from 'markdown-it/lib/token.mjs';
 import { parser as jsParser } from '@lezer/javascript';
 import { highlightCode, tagHighlighter, tags as t } from '@lezer/highlight';
 import { REPO, urlForPath, type DocPage } from 'playground/lib/docs';
-import { playgroundUrl } from 'playground/lib/share';
+import { playgroundUrl, runsInPlayground } from 'playground/lib/share';
 
 // Renders a docs page's markdown: headings get ids and anchor links, code
 // is highlighted (with an "Open in playground" link on complete .gx
@@ -56,13 +56,6 @@ function highlight(code: string, gx: boolean): string {
   return out;
 }
 
-/**
- * A .gx block that declares a component or resource runs on its own in the
- * playground. (A route needs a router and its model, which the playground
- * doesn't have.)
- */
-const RUNNABLE = /^(?:export\s+(?:default\s+)?)?(?:component|resource)\s/m;
-const ROUTE = /^(?:export\s+(?:default\s+)?)?route\s/m;
 const HIGHLIGHTED = new Set(['gx', 'ts', 'js', 'gts', 'gjs', 'typescript', 'javascript']);
 
 /** Like GitHub's heading ids. */
@@ -144,7 +137,7 @@ function render(page: DocPage): { html: string; toc: Heading[] } {
     const lang = token.info.trim().split(/\s+/)[0] ?? '';
     const code = token.content;
     const body = HIGHLIGHTED.has(lang) ? highlight(code.replace(/\n$/, ''), lang === 'gx') : escape(code.replace(/\n$/, ''));
-    const open = lang === 'gx' && RUNNABLE.test(code) && !ROUTE.test(code) ? `<a class="open" href="${playgroundUrl(code)}">Open in playground</a>` : '';
+    const open = lang === 'gx' && runsInPlayground(code, page, token.info) ? `<a class="open" href="${playgroundUrl(code)}">Open in playground</a>` : '';
     const label = lang ? `<span class="lang">${escape(lang)}</span>` : '';
     return `<div class="md-code">${label || open ? `<div class="md-code-bar">${label}${open}</div>` : ''}<pre><code>${body}</code></pre></div>\n`;
   };
